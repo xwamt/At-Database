@@ -62,16 +62,31 @@ export class QueryPanel {
     );
 
     panel.webview.onDidReceiveMessage(async (message: QueryMessage) => {
-      if (message.type !== 'executeQuery') {
-        return;
-      }
       if (message.panelId !== panelId) {
         return;
       }
 
-      const sql = String(message.sql ?? '');
       const password = await manager.getPassword(connection.id);
       const client = getClient(connection.driver);
+
+      if (message.type === 'ready') {
+        const schemaContext = await loadSchemaContext(client, connection, password);
+        panel.webview.postMessage({
+          type: 'schemaContext',
+          payload: {
+            panelId,
+            tables: schemaContext.tables,
+            columns: schemaContext.columns
+          }
+        });
+        return;
+      }
+
+      if (message.type !== 'executeQuery') {
+        return;
+      }
+
+      const sql = String(message.sql ?? '');
       try {
         const result = await client.executeQuery({ config: connection, password }, sql);
         panel.webview.postMessage({ type: 'queryResult', panelId, result });
@@ -94,4 +109,24 @@ function escapeAttr(value: string): string {
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+async function loadSchemaContext(
+  client: DbClient,
+  connection: ConnectionConfig,
+  password?: string
+): Promise<{ tables: string[]; columns: Record<string, Array<{ name: string; dataType: string }>> }> {
+  const database = connection.database?.trim();
+  if (!database) {
+    return { tables: [], columns: {} };
+  }
+
+  const options = { config: connection, password };
+  const tables = await client.listTables(options, database);
+  const columns = Object.fromEntries(
+    await Promise.all(
+      tables.map(async (table) => [table, await client.listColumns(options, database, table)] as const)
+    )
+  );
+  return { tables, columns };
 }

@@ -55,4 +55,15 @@ describe('queryWorkspace store', () => {
     expect(store.result).toBeNull();
     expect(store.errorMessage).toContain('syntax error');
   });
+
+  it('tracks query history and avoids duplicate latest entry', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-history', initialSql: 'SELECT 1', history: ['SELECT 0'] });
+
+    store.pushHistory('SELECT 1');
+    store.pushHistory('SELECT 1');
+    store.pushHistory('SELECT 2');
+
+    expect(store.history).toEqual(['SELECT 0', 'SELECT 1', 'SELECT 2']);
+  });
 });

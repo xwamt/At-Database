@@ -7,8 +7,10 @@ declare const acquireVsCodeApi: () => VsCodeApi;
 
 const vscode = acquireVsCodeApi();
 const bridge = createBridge(vscode);
-const persisted = bridge.getState<{ sql?: string }>();
+const persisted = bridge.getState<{ sql?: string; history?: string[] }>();
 const panelId = document.body.dataset.panelId ?? '';
 const initialSql = persisted?.sql ?? document.body.dataset.initialSql ?? 'SELECT 1';
 
-createApp(App, { vscode, bridge, panelId, initialSql }).use(createPinia()).mount('#app');
+createApp(App, { vscode, bridge, panelId, initialSql, history: persisted?.history ?? [] })
+  .use(createPinia())
+  .mount('#app');

@@ -18,17 +18,37 @@ export interface QueryErrorMessage {
   message: string;
 }
 
+export interface SchemaColumn {
+  name: string;
+  dataType: string;
+}
+
+export interface SchemaContext {
+  tables: string[];
+  columns: Record<string, SchemaColumn[]>;
+}
+
+const MAX_HISTORY_ITEMS = 50;
+
 export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
   const panelId = ref('');
   const sql = ref('SELECT 1');
+  const history = ref<string[]>([]);
   const running = ref(false);
   const result = ref<QueryWorkspaceResult | null>(null);
   const errorMessage = ref('');
   const statusText = ref('Ready');
+  const schemaContext = ref<SchemaContext>({
+    tables: [],
+    columns: {}
+  });
 
-  function initialize(options: { panelId: string; initialSql: string }): void {
+  function initialize(options: { panelId: string; initialSql: string; history?: string[] }): void {
     panelId.value = options.panelId;
     sql.value = options.initialSql || 'SELECT 1';
+    history.value = Array.isArray(options.history)
+      ? options.history.filter((entry) => typeof entry === 'string' && entry.trim().length > 0)
+      : [];
     running.value = false;
     result.value = null;
     errorMessage.value = '';
@@ -37,6 +57,27 @@ export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
 
   function setSql(nextSql: string): void {
     sql.value = nextSql;
+  }
+
+  function pushHistory(entry: string): void {
+    const normalized = entry.trim();
+    if (!normalized) {
+      return;
+    }
+    if (history.value.at(-1) === normalized) {
+      return;
+    }
+    history.value.push(normalized);
+    if (history.value.length > MAX_HISTORY_ITEMS) {
+      history.value.splice(0, history.value.length - MAX_HISTORY_ITEMS);
+    }
+  }
+
+  function setSchemaContext(nextContext: SchemaContext): void {
+    schemaContext.value = {
+      tables: Array.isArray(nextContext.tables) ? [...nextContext.tables] : [],
+      columns: nextContext.columns ?? {}
+    };
   }
 
   function startRun(): void {
@@ -72,12 +113,16 @@ export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
   return {
     panelId,
     sql,
+    history,
     running,
     result,
     errorMessage,
     statusText,
+    schemaContext,
     initialize,
     setSql,
+    pushHistory,
+    setSchemaContext,
     startRun,
     applyQueryResult,
     applyQueryError
