@@ -2,6 +2,8 @@
   --atdb-bg: var(--vscode-editor-background);
   --atdb-fg: var(--vscode-editor-foreground);
   --atdb-border: var(--vscode-panel-border, #444);
+  --atdb-header-bg: var(--vscode-editorGroupHeader-tabsBackground, var(--atdb-bg));
+  --atdb-row-alt: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.08));
   --atdb-input-bg: var(--vscode-input-background);
   --atdb-input-fg: var(--vscode-input-foreground);
   --atdb-button-bg: var(--vscode-button-background);
@@ -18,4 +20,21 @@
 
 .dbx-border {
   border-color: var(--atdb-border);
+}
+
+.dbx-input {
+  border: 1px solid var(--atdb-border);
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+}
+
+.dbx-button {
+  border: 1px solid var(--atdb-border);
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+}
+
+.dbx-button.primary {
+  background: var(--atdb-button-bg);
+  color: var(--atdb-button-fg);
 }

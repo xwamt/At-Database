@@ -5,9 +5,11 @@ import type { ConnectionConfig } from '../config/schema';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { renderWebviewHtml } from './html';
 import { registerPanel } from './panelTracker';
+import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
 
 interface QueryMessage {
   type?: string;
+  panelId?: unknown;
   sql?: unknown;
 }
 
@@ -20,6 +22,18 @@ export class QueryPanel {
     initialSql?: string
   ): void {
     const panelId = randomUUID();
+    try {
+      registerQueryPanel(panelId, connection);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'MAX_PANELS') {
+        void vscode.window.showWarningMessage(
+          'AT Database supports up to 8 query panels. Close an existing query tab and try again.'
+        );
+        return;
+      }
+      throw error;
+    }
+
     const panel = vscode.window.createWebviewPanel(
       'dbQuery',
       `Query: ${connection.label}`,
@@ -39,7 +53,7 @@ export class QueryPanel {
       panel.webview,
       {
         script: vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview', 'query-workspace.js'),
-        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'query-workspace', 'index.css')
+        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'theme', 'ide-variables.css')
       },
       {
         panelId,
@@ -51,20 +65,26 @@ export class QueryPanel {
       if (message.type !== 'executeQuery') {
         return;
       }
+      if (message.panelId !== panelId) {
+        return;
+      }
 
       const sql = String(message.sql ?? '');
       const password = await manager.getPassword(connection.id);
       const client = getClient(connection.driver);
       try {
         const result = await client.executeQuery({ config: connection, password }, sql);
-        panel.webview.postMessage({ type: 'queryResult', result });
+        panel.webview.postMessage({ type: 'queryResult', panelId, result });
       } catch (error) {
         panel.webview.postMessage({
           type: 'queryError',
+          panelId,
           message: error instanceof Error ? error.message : String(error)
         });
       }
     });
+
+    panel.onDidDispose(() => unregisterQueryPanel(panelId));
   }
 }
 
