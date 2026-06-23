@@ -1,0 +1,279 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, watch } from 'vue';
+import DriverTabs from '../components/connection/DriverTabs.vue';
+import en from '../i18n/en.json';
+import { useConnectionFormStore } from '../stores/connectionForm';
+import '../theme/ide-variables.css';
+
+interface VsCodeApi {
+  postMessage(message: unknown): void;
+}
+
+interface BridgeApi {
+  on(type: string, handler: (payload: unknown) => void): () => void;
+  getState<T>(): T | undefined;
+  setState<T>(state: T): void;
+}
+
+interface InitialConnection {
+  id?: string;
+  label?: string;
+  driver?: 'postgresql' | 'mysql';
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  ssl?: boolean;
+}
+
+const props = defineProps<{
+  vscode: VsCodeApi;
+  bridge: BridgeApi;
+  initial?: InitialConnection | null;
+}>();
+
+const store = useConnectionFormStore();
+const text = en as Record<string, string>;
+
+function t(key: string): string {
+  return text[key] ?? key;
+}
+
+const isEditMode = computed(() => Boolean(props.initial?.id));
+const title = computed(() =>
+  isEditMode.value ? t('connectionForm.titleEdit') : t('connectionForm.titleNew')
+);
+
+const unsubscribeTestResult = props.bridge.on('testResult', (message) => {
+  const payload = (message ?? {}) as { ok?: boolean; message?: string };
+  store.state.testing = false;
+  store.state.testResult = {
+    ok: Boolean(payload.ok),
+    message: String(payload.message ?? '')
+  };
+});
+
+const persisted = props.bridge.getState<Partial<typeof store.state>>();
+store.hydrate({ ...persisted, ...props.initial });
+
+watch(
+  () => ({
+    label: store.state.label,
+    driver: store.state.driver,
+    host: store.state.host,
+    port: store.state.port,
+    database: store.state.database,
+    username: store.state.username,
+    ssl: store.state.ssl
+  }),
+  (next) => {
+    props.bridge.setState(next);
+  },
+  { deep: true }
+);
+
+function submit(): void {
+  store.state.saving = true;
+  props.vscode.postMessage({ type: 'submit', payload: store.payload() });
+}
+
+function testConnection(): void {
+  store.state.testing = true;
+  store.state.testResult = null;
+  // Test runs are fire-and-forget and return through testResult events.
+  props.vscode.postMessage({ type: 'testConnection', payload: store.payload() });
+}
+
+onBeforeUnmount(() => {
+  unsubscribeTestResult();
+});
+</script>
+
+<template>
+  <main class="connection-page dbx-surface">
+    <section class="connection-card dbx-surface dbx-border">
+      <header class="card-header">
+        <h1 class="card-title">{{ title }}</h1>
+      </header>
+
+      <div class="section">
+        <div class="section-title">{{ t('connectionForm.driver') }}</div>
+        <DriverTabs
+          :model-value="store.state.driver"
+          @update:model-value="(value) => store.setDriver(value)"
+        />
+      </div>
+
+      <div class="section">
+        <div class="section-title">{{ t('connectionForm.general') }}</div>
+        <div class="field-grid">
+          <label class="field">
+            <span>{{ t('connectionForm.label') }}</span>
+            <input v-model="store.state.label" class="dbx-input" type="text" required />
+          </label>
+          <label class="field">
+            <span>{{ t('connectionForm.host') }}</span>
+            <input v-model="store.state.host" class="dbx-input" type="text" required />
+          </label>
+          <label class="field">
+            <span>{{ t('connectionForm.port') }}</span>
+            <input v-model.number="store.state.port" class="dbx-input" type="number" min="1" max="65535" required />
+          </label>
+          <label class="field">
+            <span>{{ t('connectionForm.database') }}</span>
+            <input v-model="store.state.database" class="dbx-input" type="text" required />
+          </label>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">{{ t('connectionForm.credentials') }}</div>
+        <div class="field-grid">
+          <label class="field">
+            <span>{{ t('connectionForm.username') }}</span>
+            <input v-model="store.state.username" class="dbx-input" type="text" required />
+          </label>
+          <label class="field">
+            <span>{{ t('connectionForm.password') }}</span>
+            <input v-model="store.state.password" class="dbx-input" type="password" />
+          </label>
+        </div>
+        <label class="toggle">
+          <input v-model="store.state.ssl" type="checkbox" />
+          <span>{{ t('connectionForm.ssl') }}</span>
+        </label>
+      </div>
+
+      <div class="status-row">
+        <span v-if="store.state.testResult" :class="store.state.testResult.ok ? 'ok' : 'error'">
+          {{ store.state.testResult.ok ? '✓' : '✗' }} {{ store.state.testResult.message }}
+        </span>
+        <span v-else>{{ t('connectionForm.statusIdle') }}</span>
+      </div>
+
+      <footer class="actions">
+        <button type="button" class="dbx-button secondary" :disabled="store.state.testing" @click="testConnection">
+          {{ store.state.testing ? t('connectionForm.testing') : t('connectionForm.testConnection') }}
+        </button>
+        <button type="button" class="dbx-button primary" :disabled="store.state.saving" @click="submit">
+          {{ store.state.saving ? t('connectionForm.saving') : t('connectionForm.save') }}
+        </button>
+      </footer>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.connection-page {
+  min-height: 100vh;
+  padding: 20px;
+}
+
+.connection-card {
+  max-width: 760px;
+  border: 1px solid var(--atdb-border);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.section {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--atdb-border);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.section-title {
+  font-size: 12px;
+  font-weight: 700;
+  opacity: 0.9;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.dbx-input {
+  width: 100%;
+  border: 1px solid var(--atdb-border);
+  border-radius: 6px;
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+  padding: 8px;
+}
+
+.toggle {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.status-row {
+  min-height: 18px;
+  font-size: 12px;
+  opacity: 0.92;
+}
+
+.ok {
+  color: var(--vscode-testing-iconPassed, var(--atdb-fg));
+}
+
+.error {
+  color: var(--vscode-testing-iconFailed, var(--atdb-fg));
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.dbx-button {
+  border: 1px solid var(--atdb-border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dbx-button.primary {
+  background: var(--atdb-button-bg);
+  color: var(--atdb-button-fg);
+}
+
+.dbx-button.secondary {
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+}
+
+.dbx-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+</style>

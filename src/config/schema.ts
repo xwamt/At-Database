@@ -3,7 +3,7 @@ import { z } from 'zod';
 const connectionConfigSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
-  driver: z.literal('postgresql'),
+  driver: z.enum(['postgresql', 'mysql']),
   host: z.string().min(1),
   port: z.number().int().min(1).max(65535),
   database: z.string().min(1),

@@ -32,22 +32,39 @@ export class ConnectionFormPanel {
       panel.webview,
       {
         script: vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview', 'connection-form.js'),
-        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'connection-form', 'index.css')
+        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'theme', 'ide-variables.css')
       },
-      { panelId }
+      {
+        panelId,
+        bodyAttributes: existing
+          ? `data-initial-connection="${encodeURIComponent(
+              JSON.stringify({
+                id: existing.id,
+                label: existing.label,
+                driver: existing.driver,
+                host: existing.host,
+                port: existing.port,
+                database: existing.database,
+                username: existing.username,
+                ssl: existing.ssl
+              })
+            )}"`
+          : ''
+      }
     );
 
     panel.webview.onDidReceiveMessage(async (message: FormMessage) => {
       if (message.type === 'testConnection' || message.type === 'submit') {
         const payload = message.payload ?? {};
+        const driver: SupportedDriver = payload.driver === 'mysql' ? 'mysql' : 'postgresql';
         const config = parseConnectionConfig({
           id: existing?.id ?? randomUUID(),
           label: String(payload.label ?? ''),
-          driver: 'postgresql',
+          driver,
           host: String(payload.host ?? '127.0.0.1'),
-          port: Number(payload.port ?? 5432),
-          database: String(payload.database ?? 'postgres'),
-          username: String(payload.username ?? 'postgres'),
+          port: Number(payload.port ?? (driver === 'mysql' ? 3306 : 5432)),
+          database: String(payload.database ?? (driver === 'mysql' ? 'mysql' : 'postgres')),
+          username: String(payload.username ?? (driver === 'mysql' ? 'root' : 'postgres')),
           ssl: Boolean(payload.ssl)
         });
         const password = payload.password ? String(payload.password) : undefined;
@@ -56,12 +73,14 @@ export class ConnectionFormPanel {
         if (message.type === 'testConnection') {
           try {
             await client.testConnection({ config, password: password ?? (await manager.getPassword(config.id)) });
-            panel.webview.postMessage({ type: 'testResult', ok: true, message: 'Connected' });
+            panel.webview.postMessage({ type: 'testResult', payload: { ok: true, message: 'Connected' } });
           } catch (error) {
             panel.webview.postMessage({
               type: 'testResult',
-              ok: false,
-              message: error instanceof Error ? error.message : String(error)
+              payload: {
+                ok: false,
+                message: error instanceof Error ? error.message : String(error)
+              }
             });
           }
           return;

@@ -1,0 +1,19 @@
+{
+  "connectionForm.titleNew": "New Connection",
+  "connectionForm.titleEdit": "Edit Connection",
+  "connectionForm.driver": "Driver",
+  "connectionForm.general": "General",
+  "connectionForm.credentials": "Credentials",
+  "connectionForm.label": "Label",
+  "connectionForm.host": "Host",
+  "connectionForm.port": "Port",
+  "connectionForm.database": "Database",
+  "connectionForm.username": "Username",
+  "connectionForm.password": "Password",
+  "connectionForm.ssl": "Use SSL",
+  "connectionForm.testConnection": "Test Connection",
+  "connectionForm.save": "Save Connection",
+  "connectionForm.testing": "Testing...",
+  "connectionForm.saving": "Saving...",
+  "connectionForm.statusIdle": "Run a connection test before saving."
+}
