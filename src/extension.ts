@@ -2,8 +2,9 @@ import * as vscode from 'vscode';
 import { ConnectionManager } from './config/ConnectionManager';
 import { PgClient } from './db/PgClient';
 import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
-import { ConnectionTreeItem } from './tree/TreeItems';
+import { ConnectionTreeItem, TableTreeItem } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
+import { QueryPanel } from './webview/QueryPanel';
 
 export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
@@ -35,6 +36,45 @@ export function activate(context: vscode.ExtensionContext): void {
 
       await connectionManager.deleteConnection(item.connection.id);
       treeProvider.refresh();
+    }),
+    vscode.commands.registerCommand('dbManager.newQuery', async () => {
+      const connections = await connectionManager.listConnections();
+      if (connections.length === 0) {
+        void vscode.window.showErrorMessage('No connection found. Add a connection first.');
+        return;
+      }
+
+      const picked = await vscode.window.showQuickPick(
+        connections.map((connection) => ({
+          label: connection.label,
+          description: `${connection.host}:${connection.port}/${connection.database}`,
+          connection
+        })),
+        { placeHolder: 'Select a connection' }
+      );
+
+      if (!picked) {
+        return;
+      }
+
+      QueryPanel.open(context, picked.connection, connectionManager, pgClient);
+    }),
+    vscode.commands.registerCommand('dbManager.openTable', async (item?: TableTreeItem) => {
+      if (!item) {
+        void vscode.window.showErrorMessage('Please run this command from a table item.');
+        return;
+      }
+
+      const connection = await connectionManager.getConnection(item.connectionId);
+      if (!connection) {
+        void vscode.window.showErrorMessage('Connection not found.');
+        return;
+      }
+
+      const queryConnection = { ...connection, database: item.database };
+      const escapedTable = item.table.replace(/"/g, '""');
+      const initialSql = `SELECT * FROM "${escapedTable}" LIMIT 100`;
+      QueryPanel.open(context, queryConnection, connectionManager, pgClient, initialSql);
     }),
     vscode.commands.registerCommand('dbManager.refresh', () => {
       treeProvider.refresh();
