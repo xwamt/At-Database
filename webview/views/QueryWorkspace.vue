@@ -29,12 +29,14 @@ const props = defineProps<{
 const store = useQueryWorkspaceStore();
 const editorHost = ref<HTMLElement | null>(null);
 const selectedHistory = ref('');
+const confirmRequest = ref<{ requestId: string; sql: string; reason?: string } | null>(null);
 let editorView: EditorView | null = null;
 const editableCompartment = new Compartment();
 const completionCompartment = new Compartment();
 let unsubscribeResult: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
 let unsubscribeSchema: (() => void) | null = null;
+let unsubscribeConfirm: (() => void) | null = null;
 
 function buildSchemaCompletions(context: SchemaContext): Completion[] {
   const completions: Completion[] = [];
@@ -108,6 +110,21 @@ function formatSql(): void {
   const formatted = formatSqlText(sqlText);
   store.setSql(formatted);
   replaceEditorSql(formatted);
+}
+
+function replyDestructiveConfirmation(approved: boolean): void {
+  if (!confirmRequest.value) {
+    return;
+  }
+
+  const requestId = confirmRequest.value.requestId;
+  confirmRequest.value = null;
+  props.vscode.postMessage({
+    type: 'confirmDestructive',
+    panelId: store.panelId,
+    requestId,
+    approved
+  });
 }
 
 function attachEditor(): void {
@@ -193,6 +210,25 @@ onMounted(() => {
       columns: message.columns ?? {}
     });
   });
+
+  unsubscribeConfirm = props.bridge.on('requestConfirm', (payload) => {
+    const message = payload as {
+      panelId?: string;
+      requestId?: string;
+      sql?: string;
+      reason?: string;
+    };
+    if (!message.panelId || message.panelId !== store.panelId || !message.requestId) {
+      return;
+    }
+    store.running = false;
+    store.statusText = 'Confirmation required';
+    confirmRequest.value = {
+      requestId: message.requestId,
+      sql: String(message.sql ?? ''),
+      reason: message.reason
+    };
+  });
 });
 
 watch(
@@ -219,6 +255,7 @@ onBeforeUnmount(() => {
   unsubscribeResult?.();
   unsubscribeError?.();
   unsubscribeSchema?.();
+  unsubscribeConfirm?.();
   editorView?.destroy();
 });
 </script>
@@ -246,6 +283,19 @@ onBeforeUnmount(() => {
 
     <section class="workspace-grid">
       <DataGrid :result="store.result" :loading="store.running" :error-message="store.errorMessage" />
+    </section>
+    <section v-if="confirmRequest" class="confirm-overlay">
+      <div class="confirm-modal dbx-border">
+        <h2>Confirm destructive SQL</h2>
+        <p>{{ confirmRequest.reason ?? 'This query may modify or remove data.' }}</p>
+        <pre class="confirm-sql">{{ confirmRequest.sql }}</pre>
+        <div class="confirm-actions">
+          <button class="dbx-button" @click="replyDestructiveConfirmation(false)">Cancel</button>
+          <button class="dbx-button primary danger" @click="replyDestructiveConfirmation(true)">
+            Run anyway
+          </button>
+        </div>
+      </div>
     </section>
   </main>
 </template>
@@ -290,6 +340,58 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--atdb-bg) 70%, transparent);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.confirm-modal {
+  width: min(720px, calc(100vw - 32px));
+  border: 1px solid var(--atdb-border);
+  border-radius: 8px;
+  background: var(--atdb-bg);
+  color: var(--atdb-fg);
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.confirm-modal h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.confirm-modal p {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.86;
+}
+
+.confirm-sql {
+  margin: 0;
+  border: 1px solid var(--atdb-border);
+  border-radius: 6px;
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+  max-height: 30vh;
+  overflow: auto;
+  padding: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
+  font-size: 12px;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 :deep(.cm-editor) {
   height: 100%;
   background: var(--atdb-input-bg);
@@ -313,6 +415,10 @@ onBeforeUnmount(() => {
 .dbx-button.primary {
   background: var(--atdb-button-bg);
   color: var(--atdb-button-fg);
+}
+
+.dbx-button.primary.danger {
+  border-color: var(--vscode-errorForeground, #f48771);
 }
 
 .history-select {

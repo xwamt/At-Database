@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
+import { analyzeSqlSafety } from '../safety/destructiveSql';
 import { renderWebviewHtml } from './html';
 import { registerPanel } from './panelTracker';
 import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
@@ -11,6 +12,8 @@ interface QueryMessage {
   type?: string;
   panelId?: unknown;
   sql?: unknown;
+  requestId?: unknown;
+  approved?: unknown;
 }
 
 export class QueryPanel {
@@ -46,6 +49,7 @@ export class QueryPanel {
     );
 
     registerPanel(panel);
+    const pendingConfirms = new Map<string, { sql: string }>();
 
     const escapedInitialSql = escapeAttr(initialSql ?? 'SELECT 1');
 
@@ -82,24 +86,71 @@ export class QueryPanel {
         return;
       }
 
+      if (message.type === 'confirmDestructive') {
+        const requestId = String(message.requestId ?? '');
+        const approved = message.approved === true;
+        const pending = pendingConfirms.get(requestId);
+        if (!pending) {
+          return;
+        }
+
+        pendingConfirms.delete(requestId);
+        if (!approved) {
+          panel.webview.postMessage({
+            type: 'queryError',
+            panelId,
+            message: 'Destructive SQL execution cancelled.'
+          });
+          return;
+        }
+
+        await executeAndReply(client, connection, password, pending.sql, panel.webview, panelId);
+        return;
+      }
+
       if (message.type !== 'executeQuery') {
         return;
       }
 
       const sql = String(message.sql ?? '');
-      try {
-        const result = await client.executeQuery({ config: connection, password }, sql);
-        panel.webview.postMessage({ type: 'queryResult', panelId, result });
-      } catch (error) {
+      const safety = analyzeSqlSafety(sql);
+      if (safety.dangerous) {
+        const requestId = randomUUID();
+        pendingConfirms.set(requestId, { sql });
         panel.webview.postMessage({
-          type: 'queryError',
+          type: 'requestConfirm',
           panelId,
-          message: error instanceof Error ? error.message : String(error)
+          requestId,
+          sql,
+          reason: safety.reason
         });
+        return;
       }
+
+      await executeAndReply(client, connection, password, sql, panel.webview, panelId);
     });
 
     panel.onDidDispose(() => unregisterQueryPanel(panelId));
+  }
+}
+
+async function executeAndReply(
+  client: DbClient,
+  connection: ConnectionConfig,
+  password: string | undefined,
+  sql: string,
+  webview: vscode.Webview,
+  panelId: string
+): Promise<void> {
+  try {
+    const result = await client.executeQuery({ config: connection, password }, sql);
+    webview.postMessage({ type: 'queryResult', panelId, result });
+  } catch (error) {
+    webview.postMessage({
+      type: 'queryError',
+      panelId,
+      message: error instanceof Error ? error.message : String(error)
+    });
   }
 }
 
