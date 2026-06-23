@@ -3,6 +3,8 @@ import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
+import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
+import type { QueryResult } from '../db/types';
 import { analyzeSqlSafety } from '../safety/destructiveSql';
 import { renderWebviewHtml } from './html';
 import { registerPanel } from './panelTracker';
@@ -14,7 +16,24 @@ interface QueryMessage {
   sql?: unknown;
   requestId?: unknown;
   approved?: unknown;
+  offset?: unknown;
+  limit?: unknown;
+  sort?: unknown;
+  filter?: unknown;
 }
+
+interface SortPayload {
+  column: string;
+  dir: 'asc' | 'desc';
+}
+
+interface FilterPayload {
+  column: string;
+  value: string;
+}
+
+const lastSqlByPanelId = new Map<string, string>();
+const allowedColumnsByPanelId = new Map<string, string[]>();
 
 export class QueryPanel {
   static open(
@@ -104,7 +123,32 @@ export class QueryPanel {
           return;
         }
 
-        await executeAndReply(client, connection, password, pending.sql, panel.webview, panelId);
+        const result = await executeAndReply(client, connection, password, pending.sql, panel.webview, panelId);
+        if (result) {
+          allowedColumnsByPanelId.set(
+            panelId,
+            result.columns
+              .map((column) => column.name)
+              .filter((columnName) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(columnName))
+          );
+        }
+        return;
+      }
+
+      if (message.type === 'fetchPage') {
+        try {
+          const baseSql = lastSqlByPanelId.get(panelId) ?? initialSql ?? 'SELECT 1';
+          const allowedColumns = allowedColumnsByPanelId.get(panelId) ?? [];
+          const pageSql = rebuildSql(baseSql, parsePaginationOptions(message), allowedColumns);
+          const result = await client.executeQuery({ config: connection, password }, pageSql);
+          panel.webview.postMessage({ type: 'pageResult', panelId, result });
+        } catch (error) {
+          panel.webview.postMessage({
+            type: 'queryError',
+            panelId,
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
         return;
       }
 
@@ -113,6 +157,7 @@ export class QueryPanel {
       }
 
       const sql = String(message.sql ?? '');
+      lastSqlByPanelId.set(panelId, sql);
       const safety = analyzeSqlSafety(sql);
       if (safety.dangerous) {
         const requestId = randomUUID();
@@ -127,10 +172,22 @@ export class QueryPanel {
         return;
       }
 
-      await executeAndReply(client, connection, password, sql, panel.webview, panelId);
+      const result = await executeAndReply(client, connection, password, sql, panel.webview, panelId);
+      if (result) {
+        allowedColumnsByPanelId.set(
+          panelId,
+          result.columns
+            .map((column) => column.name)
+            .filter((columnName) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(columnName))
+        );
+      }
     });
 
-    panel.onDidDispose(() => unregisterQueryPanel(panelId));
+    panel.onDidDispose(() => {
+      unregisterQueryPanel(panelId);
+      lastSqlByPanelId.delete(panelId);
+      allowedColumnsByPanelId.delete(panelId);
+    });
   }
 }
 
@@ -141,16 +198,18 @@ async function executeAndReply(
   sql: string,
   webview: vscode.Webview,
   panelId: string
-): Promise<void> {
+): Promise<QueryResult | undefined> {
   try {
     const result = await client.executeQuery({ config: connection, password }, sql);
     webview.postMessage({ type: 'queryResult', panelId, result });
+    return result;
   } catch (error) {
     webview.postMessage({
       type: 'queryError',
       panelId,
       message: error instanceof Error ? error.message : String(error)
     });
+    return undefined;
   }
 }
 
@@ -180,4 +239,47 @@ async function loadSchemaContext(
     )
   );
   return { tables, columns };
+}
+
+function parsePaginationOptions(message: QueryMessage): RebuildSqlOptions {
+  return {
+    offset: Number(message.offset ?? 0),
+    limit: Number(message.limit ?? 50),
+    sort: parseSort(message.sort),
+    filter: parseFilter(message.filter)
+  };
+}
+
+function parseSort(payload: unknown): SortPayload | undefined {
+  if (!payload || typeof payload !== 'object') {
+    return undefined;
+  }
+  const sortPayload = payload as { column?: unknown; dir?: unknown };
+  if (typeof sortPayload.column !== 'string') {
+    return undefined;
+  }
+  if (sortPayload.dir !== 'asc' && sortPayload.dir !== 'desc') {
+    return undefined;
+  }
+  return {
+    column: sortPayload.column,
+    dir: sortPayload.dir
+  };
+}
+
+function parseFilter(payload: unknown): FilterPayload | undefined {
+  if (!payload || typeof payload !== 'object') {
+    return undefined;
+  }
+  const filterPayload = payload as { column?: unknown; value?: unknown };
+  if (typeof filterPayload.column !== 'string') {
+    return undefined;
+  }
+  if (typeof filterPayload.value !== 'string') {
+    return undefined;
+  }
+  return {
+    column: filterPayload.column,
+    value: filterPayload.value
+  };
 }

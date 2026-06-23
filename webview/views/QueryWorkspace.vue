@@ -34,9 +34,11 @@ let editorView: EditorView | null = null;
 const editableCompartment = new Compartment();
 const completionCompartment = new Compartment();
 let unsubscribeResult: (() => void) | null = null;
+let unsubscribePageResult: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
 let unsubscribeSchema: (() => void) | null = null;
 let unsubscribeConfirm: (() => void) | null = null;
+const gridResetToken = ref(0);
 
 function buildSchemaCompletions(context: SchemaContext): Completion[] {
   const completions: Completion[] = [];
@@ -85,10 +87,24 @@ function runQuery(): void {
   const sqlText = editorView.state.doc.toString();
   store.setSql(sqlText);
   store.startRun();
+  gridResetToken.value += 1;
   props.vscode.postMessage({
     type: 'executeQuery',
     panelId: store.panelId,
     sql: sqlText
+  });
+}
+
+function handleFetchPage(payload: {
+  offset: number;
+  limit: number;
+  sort?: { column: string; dir: 'asc' | 'desc' };
+  filter?: { column: string; value: string };
+}): void {
+  props.vscode.postMessage({
+    type: 'fetchPage',
+    panelId: store.panelId,
+    ...payload
   });
 }
 
@@ -185,6 +201,17 @@ onMounted(() => {
     store.pushHistory(store.sql);
   });
 
+  unsubscribePageResult = props.bridge.on('pageResult', (payload) => {
+    const message = payload as { panelId?: string; result?: unknown };
+    if (!message.panelId || !message.result) {
+      return;
+    }
+    store.applyQueryResult({
+      panelId: message.panelId,
+      result: message.result as Parameters<typeof store.applyQueryResult>[0]['result']
+    });
+  });
+
   unsubscribeError = props.bridge.on('queryError', (payload) => {
     const message = payload as { panelId?: string; message?: string };
     if (!message.panelId) {
@@ -253,6 +280,7 @@ watch(
 
 onBeforeUnmount(() => {
   unsubscribeResult?.();
+  unsubscribePageResult?.();
   unsubscribeError?.();
   unsubscribeSchema?.();
   unsubscribeConfirm?.();
@@ -282,7 +310,13 @@ onBeforeUnmount(() => {
     </section>
 
     <section class="workspace-grid">
-      <DataGrid :result="store.result" :loading="store.running" :error-message="store.errorMessage" />
+      <DataGrid
+        :result="store.result"
+        :loading="store.running"
+        :error-message="store.errorMessage"
+        :reset-token="gridResetToken"
+        @fetch-page="handleFetchPage"
+      />
     </section>
     <section v-if="confirmRequest" class="confirm-overlay">
       <div class="confirm-modal dbx-border">

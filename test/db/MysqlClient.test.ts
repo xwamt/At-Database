@@ -32,10 +32,10 @@ describe('MysqlClient', () => {
 
   it('applies query guard limit for SELECT statements', async () => {
     const connection = {
-      query: vi.fn().mockResolvedValue([
-        [{ id: 1 }],
-        [{ name: 'id', columnType: 3 }]
-      ]),
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([[{ total_count: 42 }]])
+        .mockResolvedValueOnce([[{ id: 1 }], [{ name: 'id', columnType: 3 }]]),
       execute: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
@@ -44,10 +44,15 @@ describe('MysqlClient', () => {
     const client = new MysqlClient();
     const result = await client.executeQuery({ config: createConfig() }, 'SELECT * FROM users');
 
-    expect(connection.query).toHaveBeenCalledWith('SELECT * FROM users LIMIT 1000');
+    expect(connection.query).toHaveBeenNthCalledWith(
+      1,
+      'SELECT COUNT(*) AS total_count FROM (SELECT * FROM users) AS atdb_count'
+    );
+    expect(connection.query).toHaveBeenNthCalledWith(2, 'SELECT * FROM users LIMIT 1000');
     expect(result.columns).toEqual([{ name: 'id', dataType: '3' }]);
     expect(result.rows).toEqual([{ id: 1 }]);
     expect(result.rowCount).toBe(1);
+    expect(result.totalCount).toBe(42);
     expect(result.truncated).toBe(false);
     expect(connection.end).toHaveBeenCalledTimes(1);
   });

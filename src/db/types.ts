@@ -8,6 +8,7 @@ export interface QueryResult {
   rows: Record<string, unknown>[];
   rowCount: number;
   truncated: boolean;
+  totalCount?: number;
 }
 
 export interface TableStructure {

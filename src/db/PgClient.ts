@@ -16,9 +16,11 @@ export class PgClient implements DbClient {
   }
 
   async executeQuery(options: PgConnectOptions, sql: string): Promise<QueryResult> {
+    const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
     const client = await this.connect(options);
     try {
+      const totalCount = await this.tryGetTotalCount(client, normalizedSql);
       const result = await client.query(safeSql);
       const columns = (result.fields ?? []).map((f) => ({
         name: f.name,
@@ -29,7 +31,8 @@ export class PgClient implements DbClient {
         columns,
         rows,
         rowCount: rows.length,
-        truncated: rows.length >= 1000
+        truncated: rows.length >= 1000,
+        totalCount
       };
     } finally {
       await client.end();
@@ -193,4 +196,36 @@ export class PgClient implements DbClient {
     await client.connect();
     return client;
   }
+
+  private async tryGetTotalCount(client: Client, sql: string): Promise<number | undefined> {
+    if (!sql) {
+      return undefined;
+    }
+
+    try {
+      const countResult = await client.query(
+        `SELECT COUNT(*)::bigint AS total_count FROM (${sql}) AS atdb_count`
+      );
+      return parseTotalCount(countResult.rows?.[0]?.total_count);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function stripTrailingSemicolon(sql: string): string {
+  return sql.trim().replace(/;+\s*$/g, '');
+}
+
+function parseTotalCount(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+  if (typeof value === 'bigint') {
+    return Number(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    return Number(value);
+  }
+  return undefined;
 }

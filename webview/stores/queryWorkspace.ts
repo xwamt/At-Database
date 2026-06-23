@@ -6,6 +6,7 @@ export interface QueryWorkspaceResult {
   rows: Record<string, unknown>[];
   rowCount: number;
   truncated: boolean;
+  totalCount?: number;
 }
 
 export interface QueryResultMessage {
@@ -94,9 +95,10 @@ export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
     running.value = false;
     result.value = payload.result;
     errorMessage.value = '';
-    statusText.value = `${payload.result.rowCount} row(s)${
-      payload.result.truncated ? ' (truncated)' : ''
-    }`;
+    statusText.value =
+      payload.result.totalCount !== undefined
+        ? `${payload.result.rowCount} row(s) / total ${payload.result.totalCount}`
+        : `${payload.result.rowCount} row(s)${payload.result.truncated ? ' (truncated)' : ''}`;
   }
 
   function applyQueryError(payload: QueryErrorMessage): void {

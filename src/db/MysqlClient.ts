@@ -14,9 +14,11 @@ export class MysqlClient implements DbClient {
   }
 
   async executeQuery(options: DbConnectOptions, sql: string): Promise<QueryResult> {
+    const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
     const connection = await this.connect(options);
     try {
+      const totalCount = await this.tryGetTotalCount(connection, normalizedSql);
       const [rows, fields] = await connection.query(safeSql);
       const normalizedRows = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
       const normalizedFields = Array.isArray(fields)
@@ -29,7 +31,8 @@ export class MysqlClient implements DbClient {
         columns: normalizedFields,
         rows: normalizedRows,
         rowCount: normalizedRows.length,
-        truncated: normalizedRows.length >= 1000
+        truncated: normalizedRows.length >= 1000,
+        totalCount
       };
     } finally {
       await connection.end();
@@ -217,4 +220,39 @@ export class MysqlClient implements DbClient {
       connectTimeout: timeoutMs
     });
   }
+
+  private async tryGetTotalCount(
+    connection: Connection,
+    sql: string
+  ): Promise<number | undefined> {
+    if (!sql) {
+      return undefined;
+    }
+
+    try {
+      const [rows] = await connection.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total_count FROM (${sql}) AS atdb_count`
+      );
+      return parseTotalCount(rows?.[0]?.total_count);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function stripTrailingSemicolon(sql: string): string {
+  return sql.trim().replace(/;+\s*$/g, '');
+}
+
+function parseTotalCount(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+  if (typeof value === 'bigint') {
+    return Number(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    return Number(value);
+  }
+  return undefined;
 }
