@@ -1,6 +1,6 @@
 # AT Database
 
-AT Database is a Cursor extension for browsing PostgreSQL databases and running SQL queries.
+AT Database is a Cursor extension for browsing databases and running SQL queries with a practical daily workflow.
 
 ## Install From VSIX
 
@@ -13,27 +13,29 @@ npm run package:base
 2. Install with Cursor CLI:
 
 ```bash
-cursor --install-extension ./at-database-0.1.0.vsix
+cursor --install-extension ./at-database-0.2.0.vsix
 ```
 
 If `cursor` is not available in your shell, install from the Cursor UI extension panel by choosing "Install from VSIX".
 
 ## Development Commands
 
-- Build: `npm run compile`
+- Build extension bundle: `npm run build`
+- Build base variant only: `npm run build:base`
 - Type check: `npm run typecheck`
 - Test: `npm test`
-- Package: `npm run package:base`
+- Package base VSIX: `npm run package:base`
 
-## M1 Scope
+## M2 Scope (Completed)
 
-- PostgreSQL only
-- Save and manage connection profiles
-- Tree view for database/table navigation
-- Read-only query grid for SQL results
+- DBX-inspired webview UI flow adapted for AT Database
+- PostgreSQL and MySQL query support in one extension
+- Inline data grid edit/update/delete interactions
+- Safety guardrails for risky SQL actions and safer query workflow
+- Table structure panel for schema inspection during query work
 
-## M2 Preview
+## M3 Preview
 
-- Editable data grid with inline update/delete flows
-- Safer SQL workflow with guardrails and query templates
-- Better connection/session observability and diagnostics
+- Redis-first browsing and key/value workflows
+- Better query history, diagnostics, and session introspection
+- Expanded quality pass for UX polish and reliability

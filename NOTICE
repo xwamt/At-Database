@@ -1,5 +1,6 @@
 AT Database
 Copyright 2026
 
-This product includes UI patterns referenced from DBX (https://github.com/t8y2/dbx),
-licensed under the Apache License 2.0.
+This product includes code and UI design derived from a fork of DBX
+(https://github.com/t8y2/dbx), licensed under the Apache License 2.0.
+AT Database retains DBX attribution for those upstream-derived components.
