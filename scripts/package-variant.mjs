@@ -12,7 +12,7 @@ const stage = join(root, '.package-work', variant);
 const manifestName = 'package.base.json';
 const manifest = JSON.parse(await readFile(join(root, manifestName), 'utf8'));
 const rootManifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-const RUNTIME_DEPENDENCIES = ['pg'];
+const RUNTIME_DEPENDENCIES = ['pg', 'mysql2'];
 
 function createPackagedManifest(sourceManifest) {
   const dependencySource = {

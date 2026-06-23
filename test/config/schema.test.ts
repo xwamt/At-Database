@@ -17,6 +17,21 @@ describe('parseConnectionConfig', () => {
     expect(config.port).toBe(5432);
   });
 
+  it('parses mysql connection', () => {
+    const config = parseConnectionConfig({
+      id: 'mysql-1',
+      label: 'mysql-local',
+      driver: 'mysql',
+      host: '127.0.0.1',
+      port: 3306,
+      database: 'app',
+      username: 'root',
+      ssl: false
+    });
+    expect(config.driver).toBe('mysql');
+    expect(config.port).toBe(3306);
+  });
+
   it('rejects unsupported driver in M1', () => {
     expect(() =>
       parseConnectionConfig({
