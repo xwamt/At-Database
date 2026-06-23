@@ -1,15 +1,11 @@
 import { Client } from 'pg';
-import type { ConnectionConfig } from '../config/schema';
+import type { DbClient, DbConnectOptions } from './DbClient';
 import { ensureSelectLimit } from './queryGuard';
-import type { QueryResult } from './types';
+import type { QueryResult, TableStructure } from './types';
 
-export interface PgConnectOptions {
-  config: ConnectionConfig;
-  password?: string;
-  timeoutMs?: number;
-}
+export type PgConnectOptions = DbConnectOptions;
 
-export class PgClient {
+export class PgClient implements DbClient {
   async testConnection(options: PgConnectOptions): Promise<void> {
     const client = await this.connect(options);
     try {
@@ -61,6 +57,123 @@ export class PgClient {
          ORDER BY table_name`
       );
       return result.rows.map((r) => String(r.table_name));
+    } finally {
+      await client.end();
+    }
+  }
+
+  async executeUpdate(options: PgConnectOptions, sql: string, params: unknown[]): Promise<number> {
+    const client = await this.connect(options);
+    try {
+      const result = await client.query(sql, params);
+      return result.rowCount ?? 0;
+    } finally {
+      await client.end();
+    }
+  }
+
+  async listColumns(
+    options: PgConnectOptions,
+    database: string,
+    table: string
+  ): Promise<Array<{ name: string; dataType: string }>> {
+    const client = await this.connect({ ...options, config: { ...options.config, database } });
+    try {
+      const result = await client.query(
+        `SELECT column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = $1
+         ORDER BY ordinal_position`,
+        [table]
+      );
+      return result.rows.map((row) => ({
+        name: String(row.column_name),
+        dataType: String(row.data_type)
+      }));
+    } finally {
+      await client.end();
+    }
+  }
+
+  async getTableStructure(
+    options: PgConnectOptions,
+    database: string,
+    table: string
+  ): Promise<TableStructure> {
+    const client = await this.connect({ ...options, config: { ...options.config, database } });
+    try {
+      const [columnsResult, indexesResult, foreignKeysResult] = await Promise.all([
+        client.query(
+          `SELECT column_name, data_type, is_nullable, column_default
+           FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = $1
+           ORDER BY ordinal_position`,
+          [table]
+        ),
+        client.query(
+          `SELECT i.relname AS index_name,
+                  ix.indisunique AS is_unique,
+                  array_agg(a.attname ORDER BY ord.n) AS column_names
+           FROM pg_class t
+           JOIN pg_namespace ns ON ns.oid = t.relnamespace
+           JOIN pg_index ix ON t.oid = ix.indrelid
+           JOIN pg_class i ON i.oid = ix.indexrelid
+           JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS ord(attnum, n) ON true
+           JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ord.attnum
+           WHERE ns.nspname = 'public' AND t.relname = $1
+           GROUP BY i.relname, ix.indisunique
+           ORDER BY i.relname`,
+          [table]
+        ),
+        client.query(
+          `SELECT tc.constraint_name AS name,
+                  array_agg(kcu.column_name ORDER BY kcu.ordinal_position) AS columns,
+                  ccu.table_name AS referenced_table,
+                  array_agg(ccu.column_name ORDER BY kcu.ordinal_position) AS referenced_columns
+           FROM information_schema.table_constraints tc
+           JOIN information_schema.key_column_usage kcu
+             ON tc.constraint_name = kcu.constraint_name
+            AND tc.table_schema = kcu.table_schema
+           JOIN information_schema.constraint_column_usage ccu
+             ON ccu.constraint_name = tc.constraint_name
+            AND ccu.table_schema = tc.table_schema
+           WHERE tc.constraint_type = 'FOREIGN KEY'
+             AND tc.table_schema = 'public'
+             AND tc.table_name = $1
+           GROUP BY tc.constraint_name, ccu.table_name
+           ORDER BY tc.constraint_name`,
+          [table]
+        )
+      ]);
+
+      return {
+        columns: columnsResult.rows.map((row) => ({
+          name: String(row.column_name),
+          dataType: String(row.data_type),
+          nullable: String(row.is_nullable).toUpperCase() === 'YES',
+          defaultValue:
+            row.column_default === null || row.column_default === undefined
+              ? undefined
+              : String(row.column_default)
+        })),
+        indexes: indexesResult.rows.map((row) => ({
+          name: String(row.index_name),
+          columns: Array.isArray(row.column_names)
+            ? row.column_names.map((value: unknown) => String(value))
+            : [],
+          unique: Boolean(row.is_unique)
+        })),
+        foreignKeys: foreignKeysResult.rows.map((row) => ({
+          name: String(row.name),
+          columns: Array.isArray(row.columns)
+            ? row.columns.map((value: unknown) => String(value))
+            : [],
+          referencedTable: String(row.referenced_table),
+          referencedColumns: Array.isArray(row.referenced_columns)
+            ? row.referenced_columns.map((value: unknown) => String(value))
+            : []
+        }))
+      };
     } finally {
       await client.end();
     }

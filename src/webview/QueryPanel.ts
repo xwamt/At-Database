@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
-import type { PgClient } from '../db/PgClient';
+import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { renderWebviewHtml } from './html';
 import { registerPanel } from './panelTracker';
 
@@ -16,7 +16,7 @@ export class QueryPanel {
     context: vscode.ExtensionContext,
     connection: ConnectionConfig,
     manager: ConnectionManager,
-    pg: PgClient,
+    getClient: (driver: SupportedDriver) => DbClient,
     initialSql?: string
   ): void {
     const panelId = randomUUID();
@@ -54,8 +54,9 @@ export class QueryPanel {
 
       const sql = String(message.sql ?? '');
       const password = await manager.getPassword(connection.id);
+      const client = getClient(connection.driver);
       try {
-        const result = await pg.executeQuery({ config: connection, password }, sql);
+        const result = await client.executeQuery({ config: connection, password }, sql);
         panel.webview.postMessage({ type: 'queryResult', result });
       } catch (error) {
         panel.webview.postMessage({

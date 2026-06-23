@@ -9,3 +9,23 @@ export interface QueryResult {
   rowCount: number;
   truncated: boolean;
 }
+
+export interface TableStructure {
+  columns: Array<{
+    name: string;
+    dataType: string;
+    nullable: boolean;
+    defaultValue?: string;
+  }>;
+  indexes: Array<{
+    name: string;
+    columns: string[];
+    unique: boolean;
+  }>;
+  foreignKeys: Array<{
+    name: string;
+    columns: string[];
+    referencedTable: string;
+    referencedColumns: string[];
+  }>;
+}

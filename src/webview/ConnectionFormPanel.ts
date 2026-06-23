@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import { parseConnectionConfig, type ConnectionConfig } from '../config/schema';
-import type { PgClient } from '../db/PgClient';
+import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { renderWebviewHtml } from './html';
 import { registerPanel } from './panelTracker';
 
@@ -14,7 +14,7 @@ export class ConnectionFormPanel {
   static open(
     context: vscode.ExtensionContext,
     manager: ConnectionManager,
-    pg: PgClient,
+    getClient: (driver: SupportedDriver) => DbClient,
     onSaved: () => void,
     existing?: ConnectionConfig
   ): void {
@@ -51,10 +51,11 @@ export class ConnectionFormPanel {
           ssl: Boolean(payload.ssl)
         });
         const password = payload.password ? String(payload.password) : undefined;
+        const client = getClient(config.driver);
 
         if (message.type === 'testConnection') {
           try {
-            await pg.testConnection({ config, password: password ?? (await manager.getPassword(config.id)) });
+            await client.testConnection({ config, password: password ?? (await manager.getPassword(config.id)) });
             panel.webview.postMessage({ type: 'testResult', ok: true, message: 'Connected' });
           } catch (error) {
             panel.webview.postMessage({

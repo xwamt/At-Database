@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { ConnectionManager } from './config/ConnectionManager';
-import { PgClient } from './db/PgClient';
+import { createDbClient } from './db/DbClient';
 import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
 import { ConnectionTreeItem, TableTreeItem } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
@@ -9,14 +9,13 @@ import { QueryPanel } from './webview/QueryPanel';
 
 export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
-  const pgClient = new PgClient();
-  const treeProvider = new ConnectionsTreeProvider(connectionManager, pgClient);
+  const treeProvider = new ConnectionsTreeProvider(connectionManager);
 
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),
     vscode.window.createTreeView('dbManager.connections', { treeDataProvider: treeProvider }),
     vscode.commands.registerCommand('dbManager.addConnection', () => {
-      ConnectionFormPanel.open(context, connectionManager, pgClient, () => {
+      ConnectionFormPanel.open(context, connectionManager, createDbClient, () => {
         treeProvider.refresh();
       });
     }),
@@ -26,7 +25,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      ConnectionFormPanel.open(context, connectionManager, pgClient, () => {
+      ConnectionFormPanel.open(context, connectionManager, createDbClient, () => {
         treeProvider.refresh();
       }, item.connection);
     }),
@@ -59,7 +58,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      QueryPanel.open(context, picked.connection, connectionManager, pgClient);
+      QueryPanel.open(context, picked.connection, connectionManager, createDbClient);
     }),
     vscode.commands.registerCommand('dbManager.openTable', async (item?: TableTreeItem) => {
       if (!item) {
@@ -76,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const queryConnection = { ...connection, database: item.database };
       const escapedTable = item.table.replace(/"/g, '""');
       const initialSql = `SELECT * FROM "${escapedTable}" LIMIT 100`;
-      QueryPanel.open(context, queryConnection, connectionManager, pgClient, initialSql);
+      QueryPanel.open(context, queryConnection, connectionManager, createDbClient, initialSql);
     }),
     vscode.commands.registerCommand('dbManager.refresh', () => {
       treeProvider.refresh();
