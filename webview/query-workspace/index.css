@@ -1,0 +1,76 @@
+:root {
+  --atdb-bg: var(--vscode-editor-background);
+  --atdb-fg: var(--vscode-editor-foreground);
+  --atdb-border: var(--vscode-panel-border, #444);
+  --atdb-header-bg: var(--vscode-editorGroupHeader-tabsBackground, var(--atdb-bg));
+  --atdb-row-alt: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.1));
+  --atdb-input-bg: var(--vscode-input-background);
+  --atdb-input-fg: var(--vscode-input-foreground);
+  --atdb-button-bg: var(--vscode-button-background);
+  --atdb-button-fg: var(--vscode-button-foreground);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--atdb-bg);
+  color: var(--atdb-fg);
+  font-family: var(--vscode-font-family, system-ui);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+#workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+#editor {
+  flex: 1 1 40%;
+  min-height: 120px;
+  border-bottom: 1px solid var(--atdb-border);
+  overflow: auto;
+}
+
+#toolbar {
+  display: flex;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--atdb-border);
+}
+
+#toolbar button {
+  background: var(--atdb-button-bg);
+  color: var(--atdb-button-fg);
+  border: none;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+#grid {
+  flex: 1 1 60%;
+  overflow: auto;
+}
+
+#grid table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+#grid th, #grid td {
+  border: 1px solid var(--atdb-border);
+  padding: 4px 8px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+#grid tr:nth-child(even) {
+  background: var(--atdb-row-alt);
+}
+
+#status {
+  padding: 4px 8px;
+  font-size: 12px;
+  opacity: 0.8;
+}

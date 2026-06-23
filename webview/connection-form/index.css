@@ -1,0 +1,16 @@
+:root {
+  --atdb-bg: var(--vscode-editor-background);
+  --atdb-fg: var(--vscode-editor-foreground);
+  --atdb-border: var(--vscode-panel-border, #444);
+  --atdb-header-bg: var(--vscode-editorGroupHeader-tabsBackground, var(--atdb-bg));
+  --atdb-row-alt: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.1));
+  --atdb-input-bg: var(--vscode-input-background);
+  --atdb-input-fg: var(--vscode-input-foreground);
+  --atdb-button-bg: var(--vscode-button-background);
+  --atdb-button-fg: var(--vscode-button-foreground);
+}
+
+form { padding: 16px; display: grid; gap: 12px; max-width: 480px; }
+label { display: grid; gap: 4px; }
+input, select { background: var(--atdb-input-bg); color: var(--atdb-input-fg); border: 1px solid var(--atdb-border); padding: 6px 8px; }
+.actions { display: flex; gap: 8px; }
