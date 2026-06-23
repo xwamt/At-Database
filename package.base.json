@@ -2,7 +2,7 @@
   "name": "at-database",
   "displayName": "AT Database",
   "description": "Daily database client for VS Code.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "local",
   "icon": "media/at-database-icon.png",
   "engines": { "vscode": "^1.85.0" },
