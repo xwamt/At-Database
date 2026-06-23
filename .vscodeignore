@@ -1,0 +1,7 @@
+src/**
+test/**
+webview/**
+esbuild.config.mjs
+tsconfig.json
+vitest.config.ts
+.package-work/**

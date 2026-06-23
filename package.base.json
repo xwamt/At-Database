@@ -1,0 +1,47 @@
+{
+  "name": "at-database",
+  "displayName": "AT Database",
+  "description": "Daily database client for VS Code.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "icon": "media/at-database-icon.png",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "activationEvents": ["onView:dbManager.connections"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{
+        "id": "dbManager",
+        "title": "AT Database",
+        "icon": "media/at-database-activity.svg"
+      }]
+    },
+    "views": {
+      "dbManager": [{
+        "id": "dbManager.connections",
+        "name": "Connections"
+      }]
+    },
+    "commands": [
+      { "command": "dbManager.addConnection", "title": "AT Database: Add Connection", "icon": "$(add)" },
+      { "command": "dbManager.editConnection", "title": "AT Database: Edit Connection" },
+      { "command": "dbManager.deleteConnection", "title": "AT Database: Delete Connection" },
+      { "command": "dbManager.newQuery", "title": "AT Database: New Query" },
+      { "command": "dbManager.refresh", "title": "AT Database: Refresh", "icon": "$(refresh)" },
+      { "command": "dbManager.openTable", "title": "AT Database: Open Table" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "dbManager.addConnection", "when": "view == dbManager.connections", "group": "navigation" },
+        { "command": "dbManager.refresh", "when": "view == dbManager.connections", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "dbManager.editConnection", "when": "view == dbManager.connections && viewItem == connection", "group": "management@1" },
+        { "command": "dbManager.deleteConnection", "when": "view == dbManager.connections && viewItem == connection", "group": "management@2" },
+        { "command": "dbManager.newQuery", "when": "view == dbManager.connections && viewItem == connection", "group": "open@1" },
+        { "command": "dbManager.openTable", "when": "view == dbManager.connections && viewItem == table", "group": "open@1" }
+      ]
+    }
+  }
+}
