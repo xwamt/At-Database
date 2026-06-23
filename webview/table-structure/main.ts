@@ -1,5 +1,17 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
-import App from '../views/TableStructureShell.vue';
+import { createBridge, type VsCodeApi } from '../adapters/vscode-bridge';
+import App from '../views/TableStructure.vue';
 
-createApp(App).use(createPinia()).mount('#app');
+declare const acquireVsCodeApi: () => VsCodeApi;
+
+const vscode = acquireVsCodeApi();
+const bridge = createBridge(vscode);
+const panelId = document.body.dataset.panelId ?? '';
+const target = document.body.dataset.target
+  ? (JSON.parse(decodeURIComponent(document.body.dataset.target)) as { database?: string; table?: string })
+  : {};
+
+createApp(App, { vscode, bridge, panelId, database: target.database ?? '', table: target.table ?? '' })
+  .use(createPinia())
+  .mount('#app');

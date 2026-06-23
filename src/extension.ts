@@ -6,6 +6,7 @@ import { ConnectionTreeItem, TableTreeItem } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
 import { broadcastTheme } from './webview/panelTracker';
 import { QueryPanel } from './webview/QueryPanel';
+import { TableStructurePanel } from './webview/TableStructurePanel';
 
 export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
@@ -76,6 +77,28 @@ export function activate(context: vscode.ExtensionContext): void {
       const escapedTable = item.table.replace(/"/g, '""');
       const initialSql = `SELECT * FROM "${escapedTable}" LIMIT 100`;
       QueryPanel.open(context, queryConnection, connectionManager, createDbClient, initialSql);
+    }),
+    vscode.commands.registerCommand('dbManager.showTableStructure', async (item?: TableTreeItem) => {
+      if (!item) {
+        void vscode.window.showErrorMessage('Please run this command from a table item.');
+        return;
+      }
+
+      const connection = await connectionManager.getConnection(item.connectionId);
+      if (!connection) {
+        void vscode.window.showErrorMessage('Connection not found.');
+        return;
+      }
+
+      const structureConnection = { ...connection, database: item.database };
+      TableStructurePanel.open(
+        context,
+        structureConnection,
+        item.database,
+        item.table,
+        connectionManager,
+        createDbClient
+      );
     }),
     vscode.commands.registerCommand('dbManager.refresh', () => {
       treeProvider.refresh();

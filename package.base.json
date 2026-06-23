@@ -29,7 +29,8 @@
       { "command": "dbManager.deleteConnection", "title": "AT Database: Delete Connection" },
       { "command": "dbManager.newQuery", "title": "AT Database: New Query" },
       { "command": "dbManager.refresh", "title": "AT Database: Refresh", "icon": "$(refresh)" },
-      { "command": "dbManager.openTable", "title": "AT Database: Open Table" }
+      { "command": "dbManager.openTable", "title": "AT Database: Open Table" },
+      { "command": "dbManager.showTableStructure", "title": "AT Database: Show Table Structure" }
     ],
     "menus": {
       "view/title": [
@@ -40,7 +41,8 @@
         { "command": "dbManager.editConnection", "when": "view == dbManager.connections && viewItem == connection", "group": "management@1" },
         { "command": "dbManager.deleteConnection", "when": "view == dbManager.connections && viewItem == connection", "group": "management@2" },
         { "command": "dbManager.newQuery", "when": "view == dbManager.connections && viewItem == connection", "group": "open@1" },
-        { "command": "dbManager.openTable", "when": "view == dbManager.connections && viewItem == table", "group": "open@1" }
+        { "command": "dbManager.openTable", "when": "view == dbManager.connections && viewItem == table", "group": "open@1" },
+        { "command": "dbManager.showTableStructure", "when": "view == dbManager.connections && viewItem == table", "group": "open@2" }
       ]
     }
   }
