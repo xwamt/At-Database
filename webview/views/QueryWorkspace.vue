@@ -4,7 +4,7 @@ import { defaultKeymap } from '@codemirror/commands';
 import { sql as sqlLanguage } from '@codemirror/lang-sql';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DataGrid from '../components/DataGrid/DataGrid.vue';
 import { useQueryWorkspaceStore, type SchemaContext } from '../stores/queryWorkspace';
 import { formatSqlText } from '../utils/sqlFormat';
@@ -38,7 +38,15 @@ let unsubscribePageResult: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
 let unsubscribeSchema: (() => void) | null = null;
 let unsubscribeConfirm: (() => void) | null = null;
+let unsubscribeCellUpdated: (() => void) | null = null;
+let unsubscribeCellError: (() => void) | null = null;
 const gridResetToken = ref(0);
+const editableTable = ref(inferTableName(props.initialSql));
+const pendingCellEdits = new Map<string, { rowIndex: number; column: string; value: unknown }>();
+const primaryKeyColumn = computed(() => {
+  const columns = store.result?.columns ?? [];
+  return columns.some((column) => column.name === 'id') ? 'id' : '';
+});
 
 function buildSchemaCompletions(context: SchemaContext): Completion[] {
   const completions: Completion[] = [];
@@ -87,6 +95,7 @@ function runQuery(): void {
   const sqlText = editorView.state.doc.toString();
   store.setSql(sqlText);
   store.startRun();
+  editableTable.value = inferTableName(sqlText);
   gridResetToken.value += 1;
   props.vscode.postMessage({
     type: 'executeQuery',
@@ -105,6 +114,30 @@ function handleFetchPage(payload: {
     type: 'fetchPage',
     panelId: store.panelId,
     ...payload
+  });
+}
+
+function handleUpdateCell(payload: {
+  requestId: string;
+  rowIndex: number;
+  table: string;
+  pk: Record<string, unknown>;
+  column: string;
+  value: string;
+}): void {
+  pendingCellEdits.set(payload.requestId, {
+    rowIndex: payload.rowIndex,
+    column: payload.column,
+    value: payload.value
+  });
+  props.vscode.postMessage({
+    type: 'updateCell',
+    panelId: store.panelId,
+    requestId: payload.requestId,
+    table: payload.table,
+    pk: payload.pk,
+    column: payload.column,
+    value: payload.value
   });
 }
 
@@ -256,6 +289,49 @@ onMounted(() => {
       reason: message.reason
     };
   });
+
+  unsubscribeCellUpdated = props.bridge.on('cellUpdated', (payload) => {
+    const message = payload as {
+      panelId?: string;
+      requestId?: string;
+      affectedRows?: number;
+    };
+    if (!message.panelId || message.panelId !== store.panelId || !message.requestId) {
+      return;
+    }
+    const pending = pendingCellEdits.get(message.requestId);
+    pendingCellEdits.delete(message.requestId);
+    if (!pending || !store.result) {
+      return;
+    }
+    const rows = [...store.result.rows];
+    const row = rows[pending.rowIndex];
+    if (row) {
+      rows[pending.rowIndex] = { ...row, [pending.column]: pending.value };
+      store.result = {
+        ...store.result,
+        rows
+      };
+    }
+    store.statusText = `Updated ${message.affectedRows ?? 0} row(s)`;
+  });
+
+  unsubscribeCellError = props.bridge.on('cellError', (payload) => {
+    const message = payload as {
+      panelId?: string;
+      requestId?: string;
+      message?: string;
+    };
+    if (!message.panelId || message.panelId !== store.panelId) {
+      return;
+    }
+    if (message.requestId) {
+      pendingCellEdits.delete(message.requestId);
+    }
+    const nextMessage = String(message.message ?? 'Inline edit failed');
+    store.errorMessage = nextMessage;
+    store.statusText = `Error: ${nextMessage}`;
+  });
 });
 
 watch(
@@ -284,8 +360,16 @@ onBeforeUnmount(() => {
   unsubscribeError?.();
   unsubscribeSchema?.();
   unsubscribeConfirm?.();
+  unsubscribeCellUpdated?.();
+  unsubscribeCellError?.();
   editorView?.destroy();
 });
+
+function inferTableName(sql: string): string {
+  const normalized = sql.trim().replace(/;+\s*$/g, '');
+  const match = /\bfrom\s+["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?/i.exec(normalized);
+  return match?.[1] ?? '';
+}
 </script>
 
 <template>
@@ -315,7 +399,10 @@ onBeforeUnmount(() => {
         :loading="store.running"
         :error-message="store.errorMessage"
         :reset-token="gridResetToken"
+        :table-name="editableTable"
+        :primary-key-column="primaryKeyColumn"
         @fetch-page="handleFetchPage"
+        @update-cell="handleUpdateCell"
       />
     </section>
     <section v-if="confirmRequest" class="confirm-overlay">

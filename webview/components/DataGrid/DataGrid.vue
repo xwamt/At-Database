@@ -7,6 +7,8 @@ const props = defineProps<{
   loading: boolean;
   errorMessage: string;
   resetToken: number;
+  tableName: string;
+  primaryKeyColumn: string;
 }>();
 
 const emit = defineEmits<{
@@ -19,11 +21,22 @@ const emit = defineEmits<{
       filter?: { column: string; value: string };
     }
   ): void;
+  (
+    event: 'update-cell',
+    payload: {
+      requestId: string;
+      rowIndex: number;
+      table: string;
+      pk: Record<string, unknown>;
+      column: string;
+      value: string;
+    }
+  ): void;
 }>();
 
 const visibleColumns = computed(() => props.result?.columns ?? []);
-const visibleRows = computed(() => props.result?.rows ?? []);
 const totalCount = computed(() => props.result?.totalCount);
+const localRows = ref<Record<string, unknown>[]>([]);
 
 const offset = ref(0);
 const limit = ref(50);
@@ -31,6 +44,9 @@ const sortColumn = ref('');
 const sortDir = ref<'asc' | 'desc' | ''>('');
 const filterColumn = ref('');
 const filterValue = ref('');
+const selectedCell = ref<{ rowIndex: number; column: string } | null>(null);
+const editingCell = ref<{ rowIndex: number; column: string } | null>(null);
+const editValue = ref('');
 
 const currentPage = computed(() => Math.floor(offset.value / limit.value) + 1);
 const totalPages = computed(() => {
@@ -50,6 +66,18 @@ const canGoNext = computed(() => {
   }
   return visibleRows.value.length >= limit.value && visibleRows.value.length > 0;
 });
+const editable = computed(() => Boolean(props.tableName && props.primaryKeyColumn));
+const visibleRows = computed(() => localRows.value);
+
+watch(
+  () => props.result?.rows,
+  (rows) => {
+    localRows.value = Array.isArray(rows)
+      ? rows.map((row) => ({ ...row }))
+      : [];
+  },
+  { immediate: true }
+);
 
 watch(
   () => props.resetToken,
@@ -59,6 +87,9 @@ watch(
     sortDir.value = '';
     filterColumn.value = '';
     filterValue.value = '';
+    selectedCell.value = null;
+    editingCell.value = null;
+    editValue.value = '';
   }
 );
 
@@ -177,6 +208,89 @@ function requestPage(): void {
 
   emit('fetch-page', payload);
 }
+
+function isEditableCell(row: Record<string, unknown>, columnName: string): boolean {
+  if (!editable.value) {
+    return false;
+  }
+  if (!Object.prototype.hasOwnProperty.call(row, props.primaryKeyColumn)) {
+    return false;
+  }
+  return columnName !== props.primaryKeyColumn;
+}
+
+function isEditingCell(rowIndex: number, columnName: string): boolean {
+  return editingCell.value?.rowIndex === rowIndex && editingCell.value?.column === columnName;
+}
+
+function isSelectedCell(rowIndex: number, columnName: string): boolean {
+  return selectedCell.value?.rowIndex === rowIndex && selectedCell.value?.column === columnName;
+}
+
+function onCellClick(rowIndex: number, columnName: string): void {
+  if (props.loading || !editable.value) {
+    return;
+  }
+  if (isEditingCell(rowIndex, columnName)) {
+    return;
+  }
+  if (selectedCell.value?.rowIndex === rowIndex && selectedCell.value.column === columnName) {
+    beginEdit(rowIndex, columnName);
+    return;
+  }
+  selectedCell.value = { rowIndex, column: columnName };
+}
+
+function onCellDblClick(rowIndex: number, columnName: string): void {
+  beginEdit(rowIndex, columnName);
+}
+
+function beginEdit(rowIndex: number, columnName: string): void {
+  if (props.loading || !editable.value) {
+    return;
+  }
+  const row = localRows.value[rowIndex];
+  if (!row || !isEditableCell(row, columnName)) {
+    return;
+  }
+  editingCell.value = { rowIndex, column: columnName };
+  selectedCell.value = { rowIndex, column: columnName };
+  editValue.value = formatCellValue(row, columnName);
+}
+
+function cancelEdit(): void {
+  editingCell.value = null;
+  editValue.value = '';
+}
+
+function commitEdit(): void {
+  if (!editingCell.value || !editable.value) {
+    return;
+  }
+  const { rowIndex, column } = editingCell.value;
+  const row = localRows.value[rowIndex];
+  if (!row) {
+    cancelEdit();
+    return;
+  }
+
+  const pkValue = row[props.primaryKeyColumn];
+  if (pkValue === undefined || pkValue === null) {
+    cancelEdit();
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  emit('update-cell', {
+    requestId,
+    rowIndex,
+    table: props.tableName,
+    pk: { [props.primaryKeyColumn]: pkValue },
+    column,
+    value: editValue.value
+  });
+  cancelEdit();
+}
 </script>
 
 <template>
@@ -228,8 +342,26 @@ function requestPage(): void {
         </thead>
         <tbody>
           <tr v-for="(row, rowIndex) in visibleRows" :key="rowIndex">
-            <td v-for="column in visibleColumns" :key="`${rowIndex}-${column.name}`">
-              {{ formatCellValue(row, column.name) }}
+            <td
+              v-for="column in visibleColumns"
+              :key="`${rowIndex}-${column.name}`"
+              :class="{
+                'dbx-grid-cell-editable': isEditableCell(row, column.name),
+                'dbx-grid-cell-selected': isSelectedCell(rowIndex, column.name)
+              }"
+              @click="onCellClick(rowIndex, column.name)"
+              @dblclick="onCellDblClick(rowIndex, column.name)"
+            >
+              <input
+                v-if="isEditingCell(rowIndex, column.name)"
+                v-model="editValue"
+                class="dbx-grid-cell-input"
+                type="text"
+                @blur="commitEdit"
+                @keyup.enter="commitEdit"
+                @keyup.esc="cancelEdit"
+              />
+              <span v-else>{{ formatCellValue(row, column.name) }}</span>
             </td>
           </tr>
         </tbody>
@@ -355,5 +487,24 @@ tbody tr:nth-child(even) td {
 
 .dbx-grid-empty.error {
   color: var(--vscode-testing-iconFailed, var(--atdb-fg));
+}
+
+.dbx-grid-cell-editable {
+  cursor: text;
+}
+
+.dbx-grid-cell-selected {
+  outline: 1px solid var(--vscode-focusBorder, var(--atdb-border));
+  outline-offset: -1px;
+}
+
+.dbx-grid-cell-input {
+  width: 100%;
+  border: 1px solid var(--vscode-focusBorder, var(--atdb-border));
+  border-radius: 4px;
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+  padding: 2px 6px;
+  font: inherit;
 }
 </style>

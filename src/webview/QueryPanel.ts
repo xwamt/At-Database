@@ -4,6 +4,7 @@ import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
+import { buildUpdateCellStatement } from '../db/sqlUpdate';
 import type { QueryResult } from '../db/types';
 import { analyzeSqlSafety } from '../safety/destructiveSql';
 import { renderWebviewHtml } from './html';
@@ -14,6 +15,10 @@ interface QueryMessage {
   type?: string;
   panelId?: unknown;
   sql?: unknown;
+  table?: unknown;
+  pk?: unknown;
+  column?: unknown;
+  value?: unknown;
   requestId?: unknown;
   approved?: unknown;
   offset?: unknown;
@@ -152,6 +157,11 @@ export class QueryPanel {
         return;
       }
 
+      if (message.type === 'updateCell') {
+        await handleUpdateCell(client, connection, password, panel.webview, panelId, message);
+        return;
+      }
+
       if (message.type !== 'executeQuery') {
         return;
       }
@@ -282,4 +292,72 @@ function parseFilter(payload: unknown): FilterPayload | undefined {
     column: filterPayload.column,
     value: filterPayload.value
   };
+}
+
+async function handleUpdateCell(
+  client: DbClient,
+  connection: ConnectionConfig,
+  password: string | undefined,
+  webview: vscode.Webview,
+  panelId: string,
+  message: QueryMessage
+): Promise<void> {
+  const requestId = String(message.requestId ?? '');
+  try {
+    const table = String(message.table ?? '').trim();
+    const column = String(message.column ?? '').trim();
+    const database = connection.database?.trim();
+    if (!database) {
+      throw new Error('Connection database is required for inline editing');
+    }
+    if (!table) {
+      throw new Error('Table name is required');
+    }
+
+    const pk = parsePkPayload(message.pk);
+    const columns = await client.listColumns({ config: connection, password }, database, table);
+    const statement = buildUpdateCellStatement({
+      driver: connection.driver,
+      table,
+      column,
+      value: message.value,
+      pk,
+      allowedColumns: columns.map((entry) => entry.name)
+    });
+
+    const affectedRows = await client.executeUpdate(
+      { config: connection, password },
+      statement.sql,
+      statement.params
+    );
+    webview.postMessage({
+      type: 'cellUpdated',
+      panelId,
+      requestId,
+      table,
+      column,
+      value: message.value,
+      affectedRows
+    });
+  } catch (error) {
+    webview.postMessage({
+      type: 'cellError',
+      panelId,
+      requestId,
+      message: error instanceof Error ? error.message : String(error)
+    });
+  }
+}
+
+function parsePkPayload(payload: unknown): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Primary key values are required');
+  }
+  const entries = Object.entries(payload as Record<string, unknown>).filter(
+    ([key]) => key.trim().length > 0
+  );
+  if (entries.length === 0) {
+    throw new Error('Primary key values are required');
+  }
+  return Object.fromEntries(entries);
 }
