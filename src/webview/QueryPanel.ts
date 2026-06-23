@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { PgClient } from '../db/PgClient';
-import { createNonce } from '../utils/nonce';
+import { renderWebviewHtml } from './html';
+import { registerPanel } from './panelTracker';
 
 interface QueryMessage {
   type?: string;
@@ -17,6 +19,7 @@ export class QueryPanel {
     pg: PgClient,
     initialSql?: string
   ): void {
+    const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
       'dbQuery',
       `Query: ${connection.label}`,
@@ -28,33 +31,21 @@ export class QueryPanel {
       }
     );
 
-    const scriptUri = panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview', 'query-workspace.js')
-    );
-    const styleUri = panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(context.extensionUri, 'webview', 'query-workspace', 'index.css')
-    );
-    const nonce = createNonce();
+    registerPanel(panel);
+
     const escapedInitialSql = escapeAttr(initialSql ?? 'SELECT 1');
 
-    panel.webview.html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${panel.webview.cspSource} 'nonce-${nonce}'; style-src ${panel.webview.cspSource} 'unsafe-inline'; font-src ${panel.webview.cspSource};">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="${styleUri}">
-</head>
-<body data-initial-sql="${escapedInitialSql}">
-  <div id="workspace">
-    <div id="toolbar"><button id="run">Run (⌘↵)</button></div>
-    <div id="editor"></div>
-    <div id="status"></div>
-    <div id="grid"></div>
-  </div>
-  <script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
+    panel.webview.html = renderWebviewHtml(
+      panel.webview,
+      {
+        script: vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview', 'query-workspace.js'),
+        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'query-workspace', 'index.css')
+      },
+      {
+        panelId,
+        bodyAttributes: `data-initial-sql="${escapedInitialSql}"`
+      }
+    );
 
     panel.webview.onDidReceiveMessage(async (message: QueryMessage) => {
       if (message.type !== 'executeQuery') {

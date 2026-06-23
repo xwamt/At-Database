@@ -1,0 +1,21 @@
+:root {
+  --atdb-bg: var(--vscode-editor-background);
+  --atdb-fg: var(--vscode-editor-foreground);
+  --atdb-border: var(--vscode-panel-border, #444);
+  --atdb-input-bg: var(--vscode-input-background);
+  --atdb-input-fg: var(--vscode-input-foreground);
+  --atdb-button-bg: var(--vscode-button-background);
+  --atdb-button-fg: var(--vscode-button-foreground);
+  --atdb-list-hover: var(--vscode-list-hoverBackground);
+  --atdb-badge-bg: var(--vscode-badge-background);
+  --atdb-badge-fg: var(--vscode-badge-foreground);
+}
+
+.dbx-surface {
+  background: var(--atdb-bg);
+  color: var(--atdb-fg);
+}
+
+.dbx-border {
+  border-color: var(--atdb-border);
+}

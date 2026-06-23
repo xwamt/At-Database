@@ -13,11 +13,11 @@
     "package:base": "npm run build:base && node scripts/package-variant.mjs base"
   },
   "dependencies": {
-    "pg": "^8.16.0",
     "mysql2": "^3.14.0",
-    "zod": "^3.25.76",
+    "pg": "^8.16.0",
+    "pinia": "^3.0.1",
     "vue": "^3.5.13",
-    "pinia": "^3.0.1"
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.10.0",
@@ -31,6 +31,7 @@
     "codemirror": "^6.0.2",
     "esbuild": "^0.25.0",
     "esbuild-plugin-vue3": "^0.4.2",
+    "jsdom": "^29.1.1",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
   }

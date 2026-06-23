@@ -4,6 +4,7 @@ import { PgClient } from './db/PgClient';
 import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
 import { ConnectionTreeItem, TableTreeItem } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
+import { broadcastTheme } from './webview/panelTracker';
 import { QueryPanel } from './webview/QueryPanel';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -12,6 +13,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const treeProvider = new ConnectionsTreeProvider(connectionManager, pgClient);
 
   context.subscriptions.push(
+    vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),
     vscode.window.createTreeView('dbManager.connections', { treeDataProvider: treeProvider }),
     vscode.commands.registerCommand('dbManager.addConnection', () => {
       ConnectionFormPanel.open(context, connectionManager, pgClient, () => {

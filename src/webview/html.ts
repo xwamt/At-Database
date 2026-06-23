@@ -6,9 +6,22 @@ export interface WebviewAsset {
   style?: vscode.Uri;
 }
 
-export function renderWebviewHtml(webview: vscode.Webview, asset: WebviewAsset, body: string): string {
+export interface WebviewHtmlOptions {
+  panelId?: string;
+  bodyAttributes?: string;
+  bodyExtra?: string;
+}
+
+export function renderWebviewHtml(
+  webview: vscode.Webview,
+  asset: WebviewAsset,
+  options: WebviewHtmlOptions = {}
+): string {
   const nonce = createNonce();
   const styleTag = asset.style ? `<link rel="stylesheet" href="${webview.asWebviewUri(asset.style)}">` : '';
+  const panelIdAttr = options.panelId ? ` data-panel-id="${escapeAttr(options.panelId)}"` : '';
+  const bodyAttributes = options.bodyAttributes ?? '';
+  const bodyExtra = options.bodyExtra ?? '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -18,9 +31,18 @@ export function renderWebviewHtml(webview: vscode.Webview, asset: WebviewAsset, 
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${styleTag}
 </head>
-<body>
-  ${body}
+<body${panelIdAttr}${bodyAttributes ? ` ${bodyAttributes}` : ''}>
+  <div id="app"></div>
+  ${bodyExtra}
   <script nonce="${nonce}" src="${webview.asWebviewUri(asset.script)}"></script>
 </body>
 </html>`;
+}
+
+function escapeAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
