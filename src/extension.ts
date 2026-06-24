@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ConnectionManager } from './config/ConnectionManager';
+import { ConnectionService } from './db/ConnectionService';
 import { createDbClient } from './db/DbClient';
 import { HostKeyStore } from './ssh/HostKeyStore';
 import { SshTunnelManager } from './ssh/SshTunnelManager';
@@ -11,13 +12,12 @@ import { QueryPanel } from './webview/QueryPanel';
 import { TableStructurePanel } from './webview/TableStructurePanel';
 import { TableDataPanel } from './webview/TableDataPanel';
 
-let tunnelManager: SshTunnelManager | undefined;
+let connectionService: ConnectionService | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
   const hostKeyStore = new HostKeyStore(context.globalState);
   const sshTunnelManager = new SshTunnelManager();
-  tunnelManager = sshTunnelManager;
 
   const promptTrust = async (fingerprint: string): Promise<boolean> => {
     const result = await vscode.window.showWarningMessage(
@@ -28,6 +28,13 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     return result === 'Trust';
   };
+
+  connectionService = new ConnectionService(
+    connectionManager,
+    sshTunnelManager,
+    hostKeyStore,
+    promptTrust
+  );
 
   const treeProvider = new ConnectionsTreeProvider(
     connectionManager,
@@ -153,6 +160,6 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  tunnelManager?.disposeAll();
-  tunnelManager = undefined;
+  connectionService?.disposeAll();
+  connectionService = undefined;
 }
