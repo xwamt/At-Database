@@ -5,12 +5,16 @@ import { createDbClient } from './db/DbClient';
 import { HostKeyStore } from './ssh/HostKeyStore';
 import { SshTunnelManager } from './ssh/SshTunnelManager';
 import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
-import { ConnectionTreeItem, TableTreeItem } from './tree/TreeItems';
+import { ConnectionTreeItem, RedisKeyTreeItem, TableTreeItem } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
 import { broadcastTheme } from './webview/panelTracker';
 import { QueryPanel } from './webview/QueryPanel';
+import { RedisBrowserPanel } from './webview/RedisBrowserPanel';
 import { TableStructurePanel } from './webview/TableStructurePanel';
 import { TableDataPanel } from './webview/TableDataPanel';
+import { RedisClient } from './db/RedisClient';
+
+const redisClient = new RedisClient();
 
 let connectionService: ConnectionService | undefined;
 
@@ -154,6 +158,36 @@ export function activate(context: vscode.ExtensionContext): void {
         createDbClient
       );
     }),
+    vscode.commands.registerCommand(
+      'dbManager.openRedis',
+      async (item?: ConnectionTreeItem | RedisKeyTreeItem) => {
+        const connectionId =
+          item instanceof ConnectionTreeItem
+            ? item.connection.id
+            : item instanceof RedisKeyTreeItem
+              ? item.connectionId
+              : undefined;
+
+        if (!connectionId) {
+          void vscode.window.showErrorMessage('Please run this command from a Redis connection or key.');
+          return;
+        }
+
+        const connection = await connectionManager.getConnection(connectionId);
+        if (!connection) {
+          void vscode.window.showErrorMessage('Connection not found.');
+          return;
+        }
+
+        if (connection.driver !== 'redis') {
+          void vscode.window.showErrorMessage('This command is only available for Redis connections.');
+          return;
+        }
+
+        const initialKey = item instanceof RedisKeyTreeItem ? item.key : undefined;
+        RedisBrowserPanel.open(context, connection, sqlService, redisClient, initialKey);
+      }
+    ),
     vscode.commands.registerCommand('dbManager.refresh', () => {
       treeProvider.refresh();
     })

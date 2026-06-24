@@ -30,7 +30,8 @@
       { "command": "dbManager.newQuery", "title": "AT Database: New Query" },
       { "command": "dbManager.refresh", "title": "AT Database: Refresh", "icon": "$(refresh)" },
       { "command": "dbManager.openTable", "title": "AT Database: Open Table" },
-      { "command": "dbManager.showTableStructure", "title": "AT Database: Show Table Structure" }
+      { "command": "dbManager.showTableStructure", "title": "AT Database: Show Table Structure" },
+      { "command": "dbManager.openRedis", "title": "AT Database: Open Redis Browser" }
     ],
     "menus": {
       "view/title": [
@@ -38,9 +39,10 @@
         { "command": "dbManager.refresh", "when": "view == dbManager.connections", "group": "navigation" }
       ],
       "view/item/context": [
-        { "command": "dbManager.editConnection", "when": "view == dbManager.connections && viewItem == connection", "group": "management@1" },
-        { "command": "dbManager.deleteConnection", "when": "view == dbManager.connections && viewItem == connection", "group": "management@2" },
+        { "command": "dbManager.editConnection", "when": "view == dbManager.connections && (viewItem == connection || viewItem == connectionRedis)", "group": "management@1" },
+        { "command": "dbManager.deleteConnection", "when": "view == dbManager.connections && (viewItem == connection || viewItem == connectionRedis)", "group": "management@2" },
         { "command": "dbManager.newQuery", "when": "view == dbManager.connections && viewItem == connection", "group": "open@1" },
+        { "command": "dbManager.openRedis", "when": "view == dbManager.connections && (viewItem == connectionRedis || viewItem == redisKey)", "group": "open@1" },
         { "command": "dbManager.openTable", "when": "view == dbManager.connections && viewItem == table", "group": "open@1" },
         { "command": "dbManager.showTableStructure", "when": "view == dbManager.connections && viewItem == table", "group": "open@2" }
       ]

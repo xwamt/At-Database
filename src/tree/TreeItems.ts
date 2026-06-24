@@ -4,7 +4,7 @@ import type { ConnectionConfig } from '../config/schema';
 export class ConnectionTreeItem extends vscode.TreeItem {
   constructor(public readonly connection: ConnectionConfig) {
     super(connection.label, vscode.TreeItemCollapsibleState.Collapsed);
-    this.contextValue = 'connection';
+    this.contextValue = connection.driver === 'redis' ? 'connectionRedis' : 'connection';
     this.id = `conn:${connection.id}`;
     this.iconPath = new vscode.ThemeIcon('database');
   }
@@ -49,5 +49,41 @@ export class TableTreeItem extends vscode.TreeItem {
     this.contextValue = 'table';
     this.id = `table:${connectionId}:${database}:${table}`;
     this.iconPath = new vscode.ThemeIcon('table');
+  }
+}
+
+export class RedisKeysFolder extends vscode.TreeItem {
+  constructor(
+    public readonly connectionId: string,
+    public readonly pattern = '*'
+  ) {
+    super('Keys (*)', vscode.TreeItemCollapsibleState.Collapsed);
+    this.contextValue = 'redisKeys';
+    this.id = `redis-keys:${connectionId}`;
+    this.iconPath = new vscode.ThemeIcon('folder');
+  }
+
+  setError(message: string): void {
+    this.description = message;
+    this.tooltip = message;
+    this.iconPath = new vscode.ThemeIcon('error');
+  }
+
+  clearError(): void {
+    this.description = undefined;
+    this.tooltip = undefined;
+    this.iconPath = new vscode.ThemeIcon('folder');
+  }
+}
+
+export class RedisKeyTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly connectionId: string,
+    public readonly key: string
+  ) {
+    super(key, vscode.TreeItemCollapsibleState.None);
+    this.contextValue = 'redisKey';
+    this.id = `redis-key:${connectionId}:${key}`;
+    this.iconPath = new vscode.ThemeIcon('key');
   }
 }
