@@ -12,7 +12,8 @@ const vuePlugin = vue3();
 const webviewEntries = [
   ['webview/connection-form/main.ts', 'dist/webview/connection-form.js'],
   ['webview/query-workspace/main.ts', 'dist/webview/query-workspace.js'],
-  ['webview/table-structure/main.ts', 'dist/webview/table-structure.js']
+  ['webview/table-structure/main.ts', 'dist/webview/table-structure.js'],
+  ['webview/table-data/main.ts', 'dist/webview/table-data.js']
 ];
 
 const contextConfigs = [
@@ -22,7 +23,7 @@ const contextConfigs = [
     outfile: 'dist/extension.js',
     platform: 'node',
     format: 'cjs',
-    external: ['vscode', 'pg', 'mysql2']
+    external: ['vscode', 'pg', 'mysql2', 'ssh2', 'ioredis']
   }),
   ...webviewEntries.map(([entry, outfile]) =>
     esbuild.context({
