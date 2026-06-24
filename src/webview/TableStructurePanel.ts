@@ -4,6 +4,7 @@ import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { renderWebviewHtml } from './html';
+import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
 
 interface TableStructureMessage {
@@ -20,6 +21,13 @@ export class TableStructurePanel {
     manager: ConnectionManager,
     getClient: (driver: SupportedDriver) => DbClient
   ): void {
+    if (connection.driver === 'redis') {
+      void vscode.window.showErrorMessage(
+        'Table structure is not available for Redis connections.'
+      );
+      return;
+    }
+
     const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
       'dbTableStructure',
@@ -39,7 +47,7 @@ export class TableStructurePanel {
       panel.webview,
       {
         script: vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview', 'table-structure.js'),
-        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'theme', 'ide-variables.css')
+        styles: webviewStyles(context, 'table-structure')
       },
       {
         panelId,

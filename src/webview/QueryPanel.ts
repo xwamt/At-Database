@@ -51,6 +51,11 @@ export class QueryPanel {
     getClient: (driver: SupportedDriver) => DbClient,
     initialSql?: string
   ): void {
+    if (connection.driver === 'redis') {
+      void vscode.window.showErrorMessage('SQL queries are not available for Redis connections.');
+      return;
+    }
+
     const panelId = randomUUID();
     try {
       registerQueryPanel(panelId, connection);

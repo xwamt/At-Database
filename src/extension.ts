@@ -59,7 +59,9 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         sshTunnelManager,
         hostKeyStore,
-        promptTrust
+        promptTrust,
+        sqlService,
+        redisClient
       );
     }),
     vscode.commands.registerCommand('dbManager.editConnection', (item?: ConnectionTreeItem) => {
@@ -79,6 +81,8 @@ export function activate(context: vscode.ExtensionContext): void {
         sshTunnelManager,
         hostKeyStore,
         promptTrust,
+        sqlService,
+        redisClient,
         item.connection
       );
     }),
@@ -94,13 +98,18 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('dbManager.newQuery', async () => {
       const connections = await connectionManager.listConnections();
-      if (connections.length === 0) {
-        void vscode.window.showErrorMessage('No connection found. Add a connection first.');
+      const sqlConnections = connections.filter(
+        (connection) => connection.driver === 'postgresql' || connection.driver === 'mysql'
+      );
+      if (sqlConnections.length === 0) {
+        void vscode.window.showErrorMessage(
+          'No SQL connection found. Add a PostgreSQL or MySQL connection first.'
+        );
         return;
       }
 
       const picked = await vscode.window.showQuickPick(
-        connections.map((connection) => ({
+        sqlConnections.map((connection) => ({
           label: connection.label,
           description: `${connection.host}:${connection.port}/${connection.database}`,
           connection

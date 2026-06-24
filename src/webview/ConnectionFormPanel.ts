@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import Redis from 'ioredis';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import { parseConnectionConfig, type ConnectionConfig } from '../config/schema';
-import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient';
+import type { ConnectionService } from '../db/ConnectionService';
+import type { DbClient, SupportedDriver } from '../db/DbClient';
+import type { RedisClient } from '../db/RedisClient';
 import { toDriverOptions } from '../db/resolveConnect';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
 import type { SshTunnelDeps } from '../ssh/SshTunnel';
@@ -87,31 +88,6 @@ function buildTunnelDeps(
   };
 }
 
-async function testRedisConnection(options: DbConnectOptions): Promise<void> {
-  const { config, password } = options;
-  const client = new Redis({
-    host: config.host,
-    port: config.port,
-    password: password || undefined,
-    username: config.username || undefined,
-    db: Number(config.database),
-    connectTimeout: options.timeoutMs ?? 10_000,
-    maxRetriesPerRequest: 0,
-    lazyConnect: true,
-    ...(config.ssl ? { tls: {} } : {})
-  });
-
-  try {
-    await client.connect();
-    const pong = await client.ping();
-    if (pong !== 'PONG') {
-      throw new Error(`Unexpected PING response: ${pong}`);
-    }
-  } finally {
-    client.disconnect();
-  }
-}
-
 function initialConnectionPayload(existing: ConnectionConfig): Record<string, unknown> {
   return {
     id: existing.id,
@@ -135,6 +111,8 @@ export class ConnectionFormPanel {
     tunnelManager: SshTunnelManager,
     hostKeyStore: HostKeyStore,
     promptTrust: (fingerprint: string) => Promise<boolean>,
+    connectionService: ConnectionService,
+    redisClient: RedisClient,
     existing?: ConnectionConfig
   ): void {
     const panelId = randomUUID();
@@ -184,7 +162,13 @@ export class ConnectionFormPanel {
             });
 
             if (config.driver === 'redis') {
-              await testRedisConnection(options);
+              if (wasSaved) {
+                await connectionService.withRedis(config.id, (redisOptions) =>
+                  redisClient.testConnection(redisOptions)
+                );
+              } else {
+                await redisClient.testConnection(options);
+              }
             } else {
               await getClient(config.driver).testConnection(options);
             }
