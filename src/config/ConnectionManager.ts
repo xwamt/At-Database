@@ -2,6 +2,8 @@ import { parseConnectionConfig, parseConnectionConfigList, type ConnectionConfig
 
 const CONNECTIONS_KEY = 'dbManager.connections';
 const PASSWORD_PREFIX = 'dbManager.password.';
+const SSH_PASSWORD_PREFIX = 'dbManager.sshPassword.';
+const SSH_PASSPHRASE_PREFIX = 'dbManager.sshPassphrase.';
 
 export interface ExtensionMemento {
   get<T>(key: string, defaultValue: T): T;
@@ -47,13 +49,39 @@ export class ConnectionManager {
       all.filter((c) => c.id !== id)
     );
     await this.secrets.delete(this.passwordKey(id));
+    await this.secrets.delete(this.sshPasswordKey(id));
+    await this.secrets.delete(this.sshPassphraseKey(id));
   }
 
   async getPassword(id: string): Promise<string | undefined> {
     return this.secrets.get(this.passwordKey(id));
   }
 
+  async saveSshPassword(id: string, password: string): Promise<void> {
+    await this.secrets.store(this.sshPasswordKey(id), password);
+  }
+
+  async getSshPassword(id: string): Promise<string | undefined> {
+    return this.secrets.get(this.sshPasswordKey(id));
+  }
+
+  async saveSshPassphrase(id: string, passphrase: string): Promise<void> {
+    await this.secrets.store(this.sshPassphraseKey(id), passphrase);
+  }
+
+  async getSshPassphrase(id: string): Promise<string | undefined> {
+    return this.secrets.get(this.sshPassphraseKey(id));
+  }
+
   passwordKey(id: string): string {
     return `${PASSWORD_PREFIX}${id}`;
+  }
+
+  sshPasswordKey(id: string): string {
+    return `${SSH_PASSWORD_PREFIX}${id}`;
+  }
+
+  sshPassphraseKey(id: string): string {
+    return `${SSH_PASSPHRASE_PREFIX}${id}`;
   }
 }
