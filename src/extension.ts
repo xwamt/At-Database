@@ -16,7 +16,8 @@ let tunnelManager: SshTunnelManager | undefined;
 export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
   const hostKeyStore = new HostKeyStore(context.globalState);
-  tunnelManager = new SshTunnelManager();
+  const sshTunnelManager = new SshTunnelManager();
+  tunnelManager = sshTunnelManager;
 
   const promptTrust = async (fingerprint: string): Promise<boolean> => {
     const result = await vscode.window.showWarningMessage(
@@ -30,7 +31,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const treeProvider = new ConnectionsTreeProvider(
     connectionManager,
-    tunnelManager,
+    sshTunnelManager,
     hostKeyStore,
     promptTrust
   );
@@ -39,9 +40,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),
     vscode.window.createTreeView('dbManager.connections', { treeDataProvider: treeProvider }),
     vscode.commands.registerCommand('dbManager.addConnection', () => {
-      ConnectionFormPanel.open(context, connectionManager, createDbClient, () => {
-        treeProvider.refresh();
-      });
+      ConnectionFormPanel.open(
+        context,
+        connectionManager,
+        createDbClient,
+        () => {
+          treeProvider.refresh();
+        },
+        sshTunnelManager,
+        hostKeyStore,
+        promptTrust
+      );
     }),
     vscode.commands.registerCommand('dbManager.editConnection', (item?: ConnectionTreeItem) => {
       if (!item?.connection) {
@@ -49,9 +58,18 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      ConnectionFormPanel.open(context, connectionManager, createDbClient, () => {
-        treeProvider.refresh();
-      }, item.connection);
+      ConnectionFormPanel.open(
+        context,
+        connectionManager,
+        createDbClient,
+        () => {
+          treeProvider.refresh();
+        },
+        sshTunnelManager,
+        hostKeyStore,
+        promptTrust,
+        item.connection
+      );
     }),
     vscode.commands.registerCommand('dbManager.deleteConnection', async (item?: ConnectionTreeItem) => {
       if (!item?.connection) {
