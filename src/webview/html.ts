@@ -3,7 +3,8 @@ import { createNonce } from '../utils/nonce';
 
 export interface WebviewAsset {
   script: vscode.Uri;
-  style?: vscode.Uri;
+  /** Theme / global styles loaded before the bundle CSS. */
+  styles?: vscode.Uri[];
 }
 
 export interface WebviewHtmlOptions {
@@ -18,7 +19,9 @@ export function renderWebviewHtml(
   options: WebviewHtmlOptions = {}
 ): string {
   const nonce = createNonce();
-  const styleTag = asset.style ? `<link rel="stylesheet" href="${webview.asWebviewUri(asset.style)}">` : '';
+  const styleTags = (asset.styles ?? [])
+    .map((style) => `<link rel="stylesheet" href="${webview.asWebviewUri(style)}">`)
+    .join('\n  ');
   const panelIdAttr = options.panelId ? ` data-panel-id="${escapeAttr(options.panelId)}"` : '';
   const bodyAttributes = options.bodyAttributes ?? '';
   const bodyExtra = options.bodyExtra ?? '';
@@ -29,7 +32,7 @@ export function renderWebviewHtml(
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${webview.cspSource} 'nonce-${nonce}'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource};">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  ${styleTag}
+  ${styleTags}
 </head>
 <body${panelIdAttr}${bodyAttributes ? ` ${bodyAttributes}` : ''}>
   <div id="app"></div>

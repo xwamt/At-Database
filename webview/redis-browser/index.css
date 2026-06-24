@@ -1,15 +1,17 @@
-.redis-browser-shell {
-  padding: 1rem;
-  font-family: var(--vscode-font-family);
-  color: var(--vscode-foreground);
-}
-
-.redis-browser-shell__title {
-  margin: 0 0 0.5rem;
-  font-weight: 600;
-}
-
-.redis-browser-shell__hint {
+html,
+body,
+#app {
   margin: 0;
-  opacity: 0.8;
+  padding: 0;
+  height: 100%;
+  background: var(--atdb-bg);
+  color: var(--atdb-fg);
+  font-family: var(--vscode-font-family, system-ui);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+.dbx-input {
+  border: 1px solid var(--atdb-border);
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
 }

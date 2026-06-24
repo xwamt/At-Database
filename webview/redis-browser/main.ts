@@ -1,19 +1,25 @@
 import { createApp } from 'vue';
+import { createPinia } from 'pinia';
+import { createBridge, type VsCodeApi } from '../adapters/vscode-bridge';
+import App from '../views/RedisBrowser.vue';
 import './index.css';
 
+declare const acquireVsCodeApi: () => VsCodeApi;
+
+const vscode = acquireVsCodeApi();
+const bridge = createBridge(vscode);
 const panelId = document.body.dataset.panelId ?? '';
 const connectionId = document.body.dataset.connectionId ?? '';
 const connectionLabel = document.body.dataset.connectionLabel ?? '';
 const initialKey = document.body.dataset.initialKey ?? '';
 
-createApp({
-  template: `
-    <div class="redis-browser-shell">
-      <p class="redis-browser-shell__title">Redis: {{ connectionLabel }}</p>
-      <p v-if="initialKey" class="redis-browser-shell__hint">Selected key: {{ initialKey }}</p>
-    </div>
-  `,
-  setup() {
-    return { panelId, connectionId, connectionLabel, initialKey };
-  }
-}).mount('#app');
+createApp(App, {
+  vscode,
+  bridge,
+  panelId,
+  connectionId,
+  connectionLabel,
+  initialKey: initialKey || undefined
+})
+  .use(createPinia())
+  .mount('#app');
