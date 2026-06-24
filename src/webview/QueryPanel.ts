@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
-import type { DbClient, SupportedDriver } from '../db/DbClient';
+import type { ConnectionService } from '../db/ConnectionService';
+import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient';
 import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
 import { buildUpdateCellStatement } from '../db/sqlUpdate';
 import type { QueryResult } from '../db/types';
 import { analyzeSqlSafety } from '../safety/destructiveSql';
 import { renderWebviewHtml } from './html';
+import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
 import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
+import { themeBodyClass } from './theme';
 
 interface QueryMessage {
   type?: string;
@@ -44,7 +46,7 @@ export class QueryPanel {
   static open(
     context: vscode.ExtensionContext,
     connection: ConnectionConfig,
-    manager: ConnectionManager,
+    connectionService: ConnectionService,
     getClient: (driver: SupportedDriver) => DbClient,
     initialSql?: string
   ): void {
@@ -74,18 +76,20 @@ export class QueryPanel {
 
     registerPanel(panel);
     const pendingConfirms = new Map<string, { sql: string }>();
+    const client = getClient(connection.driver);
 
     const escapedInitialSql = escapeAttr(initialSql ?? 'SELECT 1');
+    const themeClass = themeBodyClass();
 
     panel.webview.html = renderWebviewHtml(
       panel.webview,
       {
         script: vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview', 'query-workspace.js'),
-        style: vscode.Uri.joinPath(context.extensionUri, 'webview', 'theme', 'ide-variables.css')
+        styles: webviewStyles(context, 'query-workspace')
       },
       {
         panelId,
-        bodyAttributes: `data-initial-sql="${escapedInitialSql}"`
+        bodyAttributes: `class="${themeClass}" data-initial-sql="${escapedInitialSql}"`
       }
     );
 
@@ -94,11 +98,10 @@ export class QueryPanel {
         return;
       }
 
-      const password = await manager.getPassword(connection.id);
-      const client = getClient(connection.driver);
-
       if (message.type === 'ready') {
-        const schemaContext = await loadSchemaContext(client, connection, password);
+        const schemaContext = await connectionService.withSql(connection.id, (options) =>
+          loadSchemaContext(client, options, connection.database?.trim())
+        );
         panel.webview.postMessage({
           type: 'schemaContext',
           payload: {
@@ -128,7 +131,14 @@ export class QueryPanel {
           return;
         }
 
-        const result = await executeAndReply(client, connection, password, pending.sql, panel.webview, panelId);
+        const result = await executeAndReply(
+          connectionService,
+          client,
+          connection,
+          pending.sql,
+          panel.webview,
+          panelId
+        );
         if (result) {
           allowedColumnsByPanelId.set(
             panelId,
@@ -145,7 +155,9 @@ export class QueryPanel {
           const baseSql = lastSqlByPanelId.get(panelId) ?? initialSql ?? 'SELECT 1';
           const allowedColumns = allowedColumnsByPanelId.get(panelId) ?? [];
           const pageSql = rebuildSql(baseSql, parsePaginationOptions(message), allowedColumns);
-          const result = await client.executeQuery({ config: connection, password }, pageSql);
+          const result = await connectionService.withSql(connection.id, (options) =>
+            client.executeQuery(options, pageSql)
+          );
           panel.webview.postMessage({ type: 'pageResult', panelId, result });
         } catch (error) {
           panel.webview.postMessage({
@@ -158,7 +170,7 @@ export class QueryPanel {
       }
 
       if (message.type === 'updateCell') {
-        await handleUpdateCell(client, connection, password, panel.webview, panelId, message);
+        await handleUpdateCell(connectionService, client, connection, panel.webview, panelId, message);
         return;
       }
 
@@ -182,7 +194,14 @@ export class QueryPanel {
         return;
       }
 
-      const result = await executeAndReply(client, connection, password, sql, panel.webview, panelId);
+      const result = await executeAndReply(
+        connectionService,
+        client,
+        connection,
+        sql,
+        panel.webview,
+        panelId
+      );
       if (result) {
         allowedColumnsByPanelId.set(
           panelId,
@@ -202,15 +221,17 @@ export class QueryPanel {
 }
 
 async function executeAndReply(
+  connectionService: ConnectionService,
   client: DbClient,
   connection: ConnectionConfig,
-  password: string | undefined,
   sql: string,
   webview: vscode.Webview,
   panelId: string
 ): Promise<QueryResult | undefined> {
   try {
-    const result = await client.executeQuery({ config: connection, password }, sql);
+    const result = await connectionService.withSql(connection.id, (options) =>
+      client.executeQuery(options, sql)
+    );
     webview.postMessage({ type: 'queryResult', panelId, result });
     return result;
   } catch (error) {
@@ -233,15 +254,13 @@ function escapeAttr(value: string): string {
 
 async function loadSchemaContext(
   client: DbClient,
-  connection: ConnectionConfig,
-  password?: string
+  options: DbConnectOptions,
+  database?: string
 ): Promise<{ tables: string[]; columns: Record<string, Array<{ name: string; dataType: string }>> }> {
-  const database = connection.database?.trim();
   if (!database) {
     return { tables: [], columns: {} };
   }
 
-  const options = { config: connection, password };
   const tables = await client.listTables(options, database);
   const columns = Object.fromEntries(
     await Promise.all(
@@ -295,9 +314,9 @@ function parseFilter(payload: unknown): FilterPayload | undefined {
 }
 
 async function handleUpdateCell(
+  connectionService: ConnectionService,
   client: DbClient,
   connection: ConnectionConfig,
-  password: string | undefined,
   webview: vscode.Webview,
   panelId: string,
   message: QueryMessage
@@ -315,21 +334,20 @@ async function handleUpdateCell(
     }
 
     const pk = parsePkPayload(message.pk);
-    const columns = await client.listColumns({ config: connection, password }, database, table);
-    const statement = buildUpdateCellStatement({
-      driver: connection.driver,
-      table,
-      column,
-      value: message.value,
-      pk,
-      allowedColumns: columns.map((entry) => entry.name)
+    const affectedRows = await connectionService.withSql(connection.id, async (options) => {
+      const columns = await client.listColumns(options, database, table);
+      const statement = buildUpdateCellStatement({
+        driver: connection.driver,
+        table,
+        column,
+        value: message.value,
+        pk,
+        allowedColumns: columns.map((entry) => entry.name)
+      });
+
+      return client.executeUpdate(options, statement.sql, statement.params);
     });
 
-    const affectedRows = await client.executeUpdate(
-      { config: connection, password },
-      statement.sql,
-      statement.params
-    );
     webview.postMessage({
       type: 'cellUpdated',
       panelId,

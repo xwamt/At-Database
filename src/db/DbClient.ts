@@ -1,3 +1,5 @@
+import type { Connection } from 'mysql2/promise';
+import type { Client } from 'pg';
 import type { ConnectionConfig } from '../config/schema';
 import { MysqlClient } from './MysqlClient';
 import { PgClient } from './PgClient';
@@ -9,6 +11,10 @@ export interface DbConnectOptions {
   config: ConnectionConfig;
   password?: string;
   timeoutMs?: number;
+  pgClient?: Client;
+  mysqlConnection?: Connection;
+  /** Database the pooled client is connected to; must match `config.database` to reuse. */
+  pooledDatabase?: string;
 }
 
 export interface DbClient {

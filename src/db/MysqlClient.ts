@@ -3,23 +3,28 @@ import mysql, { type Connection, type ResultSetHeader, type RowDataPacket } from
 import { ensureSelectLimit } from './queryGuard';
 import type { QueryResult, TableStructure } from './types';
 
+interface MysqlSession {
+  connection: Connection;
+  owned: boolean;
+}
+
 export class MysqlClient implements DbClient {
   async testConnection(options: DbConnectOptions): Promise<void> {
-    const connection = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      await connection.query('SELECT 1');
+      await session.connection.query('SELECT 1');
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
   async executeQuery(options: DbConnectOptions, sql: string): Promise<QueryResult> {
     const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
-    const connection = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      const totalCount = await this.tryGetTotalCount(connection, normalizedSql);
-      const [rows, fields] = await connection.query(safeSql);
+      const totalCount = await this.tryGetTotalCount(session.connection, normalizedSql);
+      const [rows, fields] = await session.connection.query(safeSql);
       const normalizedRows = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
       const normalizedFields = Array.isArray(fields)
         ? fields.map((field) => ({
@@ -35,7 +40,7 @@ export class MysqlClient implements DbClient {
         totalCount
       };
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
@@ -44,32 +49,32 @@ export class MysqlClient implements DbClient {
     sql: string,
     params: unknown[]
   ): Promise<number> {
-    const connection = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      const [result] = await connection.execute<ResultSetHeader>(sql, params as any[]);
+      const [result] = await session.connection.execute<ResultSetHeader>(sql, params as any[]);
       return result.affectedRows ?? 0;
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
   async listDatabases(options: DbConnectOptions): Promise<string[]> {
-    const connection = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      const [rows] = await connection.query<RowDataPacket[]>('SHOW DATABASES');
+      const [rows] = await session.connection.query<RowDataPacket[]>('SHOW DATABASES');
       return rows.map((row) => String(row.Database));
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
   async listTables(options: DbConnectOptions, database: string): Promise<string[]> {
-    const connection = await this.connect({
+    const session = await this.connect({
       ...options,
       config: { ...options.config, database }
     });
     try {
-      const [rows] = await connection.query<RowDataPacket[]>(
+      const [rows] = await session.connection.query<RowDataPacket[]>(
         `SELECT table_name
          FROM information_schema.tables
          WHERE table_schema = ?
@@ -77,9 +82,9 @@ export class MysqlClient implements DbClient {
          ORDER BY table_name`,
         [database]
       );
-      return rows.map((row) => String(row.table_name));
+      return rows.map((row) => String(rowField(row, 'table_name')));
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
@@ -88,12 +93,12 @@ export class MysqlClient implements DbClient {
     database: string,
     table: string
   ): Promise<Array<{ name: string; dataType: string }>> {
-    const connection = await this.connect({
+    const session = await this.connect({
       ...options,
       config: { ...options.config, database }
     });
     try {
-      const [rows] = await connection.query<RowDataPacket[]>(
+      const [rows] = await session.connection.query<RowDataPacket[]>(
         `SELECT column_name, data_type
          FROM information_schema.columns
          WHERE table_schema = ?
@@ -102,11 +107,11 @@ export class MysqlClient implements DbClient {
         [database, table]
       );
       return rows.map((row) => ({
-        name: String(row.column_name),
-        dataType: String(row.data_type)
+        name: String(rowField(row, 'column_name')),
+        dataType: String(rowField(row, 'data_type'))
       }));
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
@@ -115,13 +120,13 @@ export class MysqlClient implements DbClient {
     database: string,
     table: string
   ): Promise<TableStructure> {
-    const connection = await this.connect({
+    const session = await this.connect({
       ...options,
       config: { ...options.config, database }
     });
     try {
       const [columnRows, indexRows, foreignKeyRows] = await Promise.all([
-        connection.query<RowDataPacket[]>(
+        session.connection.query<RowDataPacket[]>(
           `SELECT column_name, data_type, is_nullable, column_default
            FROM information_schema.columns
            WHERE table_schema = ?
@@ -129,7 +134,7 @@ export class MysqlClient implements DbClient {
            ORDER BY ordinal_position`,
           [database, table]
         ),
-        connection.query<RowDataPacket[]>(
+        session.connection.query<RowDataPacket[]>(
           `SELECT index_name, non_unique, column_name
            FROM information_schema.statistics
            WHERE table_schema = ?
@@ -137,7 +142,7 @@ export class MysqlClient implements DbClient {
            ORDER BY index_name, seq_in_index`,
           [database, table]
         ),
-        connection.query<RowDataPacket[]>(
+        session.connection.query<RowDataPacket[]>(
           `SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
            FROM information_schema.key_column_usage
            WHERE table_schema = ?
@@ -150,31 +155,31 @@ export class MysqlClient implements DbClient {
 
       return {
         columns: columnRows[0].map((row) => ({
-          name: String(row.column_name),
-          dataType: String(row.data_type),
-          nullable: String(row.is_nullable).toUpperCase() === 'YES',
+          name: String(rowField(row, 'column_name')),
+          dataType: String(rowField(row, 'data_type')),
+          nullable: String(rowField(row, 'is_nullable')).toUpperCase() === 'YES',
           defaultValue:
-            row.column_default === null || row.column_default === undefined
+            rowField(row, 'column_default') === null || rowField(row, 'column_default') === undefined
               ? undefined
-              : String(row.column_default)
+              : String(rowField(row, 'column_default'))
         })),
         indexes: this.groupIndexes(indexRows[0]),
         foreignKeys: this.groupForeignKeys(foreignKeyRows[0])
       };
     } finally {
-      await connection.end();
+      await this.release(session);
     }
   }
 
   private groupIndexes(rows: RowDataPacket[]): TableStructure['indexes'] {
     const grouped = new Map<string, { columns: string[]; unique: boolean }>();
     for (const row of rows) {
-      const name = String(row.index_name);
+      const name = String(rowField(row, 'index_name'));
       const current = grouped.get(name) ?? {
         columns: [],
-        unique: Number(row.non_unique) === 0
+        unique: Number(rowField(row, 'non_unique')) === 0
       };
-      current.columns.push(String(row.column_name));
+      current.columns.push(String(rowField(row, 'column_name')));
       grouped.set(name, current);
     }
     return Array.from(grouped.entries()).map(([name, value]) => ({
@@ -190,14 +195,14 @@ export class MysqlClient implements DbClient {
       { columns: string[]; referencedTable: string; referencedColumns: string[] }
     >();
     for (const row of rows) {
-      const name = String(row.constraint_name);
+      const name = String(rowField(row, 'constraint_name'));
       const current = grouped.get(name) ?? {
         columns: [],
-        referencedTable: String(row.referenced_table_name),
+        referencedTable: String(rowField(row, 'referenced_table_name')),
         referencedColumns: []
       };
-      current.columns.push(String(row.column_name));
-      current.referencedColumns.push(String(row.referenced_column_name));
+      current.columns.push(String(rowField(row, 'column_name')));
+      current.referencedColumns.push(String(rowField(row, 'referenced_column_name')));
       grouped.set(name, current);
     }
     return Array.from(grouped.entries()).map(([name, value]) => ({
@@ -208,9 +213,13 @@ export class MysqlClient implements DbClient {
     }));
   }
 
-  private async connect(options: DbConnectOptions): Promise<Connection> {
+  private async connect(options: DbConnectOptions): Promise<MysqlSession> {
+    if (options.mysqlConnection && options.pooledDatabase === options.config.database) {
+      return { connection: options.mysqlConnection, owned: false };
+    }
+
     const { config, password, timeoutMs = 30_000 } = options;
-    return mysql.createConnection({
+    const connection = await mysql.createConnection({
       host: config.host,
       port: config.port,
       database: config.database,
@@ -219,6 +228,13 @@ export class MysqlClient implements DbClient {
       ssl: config.ssl ? {} : undefined,
       connectTimeout: timeoutMs
     });
+    return { connection, owned: true };
+  }
+
+  private async release(session: MysqlSession): Promise<void> {
+    if (session.owned) {
+      await session.connection.end();
+    }
   }
 
   private async tryGetTotalCount(
@@ -238,6 +254,21 @@ export class MysqlClient implements DbClient {
       return undefined;
     }
   }
+}
+
+function rowField(row: RowDataPacket, field: string): unknown {
+  if (field in row) {
+    return row[field];
+  }
+  const upper = field.toUpperCase();
+  if (upper in row) {
+    return row[upper];
+  }
+  const lower = field.toLowerCase();
+  if (lower in row) {
+    return row[lower];
+  }
+  return undefined;
 }
 
 function stripTrailingSemicolon(sql: string): string {

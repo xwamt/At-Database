@@ -1,9 +1,7 @@
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
+import type { ConnectionService } from '../db/ConnectionService';
 import { createDbClient } from '../db/DbClient';
-import { toDriverOptions } from '../db/resolveConnect';
-import type { HostKeyStore } from '../ssh/HostKeyStore';
-import type { SshTunnelManager } from '../ssh/SshTunnelManager';
 import { ConnectionTreeItem, DatabaseTreeItem, TableTreeItem } from './TreeItems';
 
 export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
@@ -12,9 +10,7 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
 
   constructor(
     private readonly manager: ConnectionManager,
-    private readonly tunnelManager: SshTunnelManager,
-    private readonly hostKeyStore: HostKeyStore,
-    private readonly promptTrust: (fingerprint: string) => Promise<boolean>
+    private readonly connectionService: ConnectionService
   ) {}
 
   refresh(): void {
@@ -32,23 +28,10 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
     }
     if (element instanceof ConnectionTreeItem) {
       try {
-        const password = await this.manager.getPassword(element.connection.id);
-        const tunnel = await this.tunnelManager.ensureTunnel(element.connection, {
-          secrets: {
-            getSshPassword: (id) => this.manager.getSshPassword(id),
-            getSshPassphrase: (id) => this.manager.getSshPassphrase(id)
-          },
-          hostKeyStore: this.hostKeyStore,
-          promptTrust: this.promptTrust
+        const databases = await this.connectionService.withSql(element.connection.id, (options) => {
+          const client = createDbClient(element.connection.driver);
+          return client.listDatabases(options);
         });
-        const client = createDbClient(element.connection.driver);
-        const options = toDriverOptions({
-          config: element.connection,
-          password,
-          resolvedHost: tunnel.host,
-          resolvedPort: tunnel.port
-        });
-        const databases = await client.listDatabases(options);
         element.clearError();
         return databases.map((db) => new DatabaseTreeItem(element.connection.id, db));
       } catch (err) {
@@ -63,12 +46,13 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       if (!connection) {
         return [];
       }
-      const password = await this.manager.getPassword(connection.id);
-      const client = createDbClient(connection.driver);
-      const tables = await client.listTables(
-        { config: connection, password },
-        element.database
-      );
+      const tables = await this.connectionService.withSql(element.connectionId, (options) => {
+        const client = createDbClient(connection.driver);
+        return client.listTables(
+          { ...options, config: { ...options.config, database: element.database } },
+          element.database
+        );
+      });
       return tables.map(
         (table) => new TableTreeItem(element.connectionId, element.database, table)
       );

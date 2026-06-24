@@ -35,13 +35,9 @@ export function activate(context: vscode.ExtensionContext): void {
     hostKeyStore,
     promptTrust
   );
+  const sqlService = connectionService;
 
-  const treeProvider = new ConnectionsTreeProvider(
-    connectionManager,
-    sshTunnelManager,
-    hostKeyStore,
-    promptTrust
-  );
+  const treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService);
 
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),
@@ -107,7 +103,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      QueryPanel.open(context, picked.connection, connectionManager, createDbClient);
+      QueryPanel.open(context, picked.connection, sqlService, createDbClient);
     }),
     vscode.commands.registerCommand('dbManager.openTable', async (item?: TableTreeItem) => {
       if (!item) {

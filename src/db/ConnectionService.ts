@@ -1,15 +1,21 @@
+import { Client } from 'pg';
+import mysql, { type Connection } from 'mysql2/promise';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
+import type { DbConnectOptions } from './DbClient';
+import type { ResolvedConnectOptions } from './resolveConnect';
+import { toDriverOptions } from './resolveConnect';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
 import type { SshTunnelManager } from '../ssh/SshTunnelManager';
-import type { ResolvedConnectOptions } from './resolveConnect';
 
-interface PooledConnection {
-  dispose(): void;
+interface PooledSql {
+  pg?: Client;
+  mysql?: Connection;
+  dispose(): Promise<void>;
 }
 
 export class ConnectionService {
-  private readonly pool = new Map<string, PooledConnection>();
+  private readonly pool = new Map<string, PooledSql>();
 
   constructor(
     private readonly manager: ConnectionManager,
@@ -26,10 +32,7 @@ export class ConnectionService {
     });
   }
 
-  async withSql<T>(
-    connectionId: string,
-    fn: (options: ResolvedConnectOptions) => Promise<T>
-  ): Promise<T> {
+  async getSqlOptions(connectionId: string): Promise<ResolvedConnectOptions> {
     const config = await this.requireConfig(connectionId);
     if (config.driver === 'redis') {
       throw new Error('Not a SQL connection');
@@ -37,14 +40,98 @@ export class ConnectionService {
 
     const password = await this.manager.getPassword(connectionId);
     const endpoint = await this.resolveEndpoint(config);
-    const options: ResolvedConnectOptions = {
+    return {
       config,
       password,
       resolvedHost: endpoint.host,
       resolvedPort: endpoint.port
     };
+  }
 
-    return fn(options);
+  async withSql<T>(
+    connectionId: string,
+    fn: (driverOptions: DbConnectOptions) => Promise<T>
+  ): Promise<T> {
+    const resolved = await this.getSqlOptions(connectionId);
+    const driverOptions = toDriverOptions(resolved);
+    await this.attachPooledClient(resolved, driverOptions);
+    return fn(driverOptions);
+  }
+
+  async getPgClient(resolved: ResolvedConnectOptions, database?: string): Promise<Client> {
+    const db = database ?? resolved.config.database;
+    const key = this.poolKey(resolved.config.id, db);
+    const existing = this.pool.get(key);
+    if (existing?.pg) {
+      return existing.pg;
+    }
+
+    const client = new Client({
+      host: resolved.resolvedHost,
+      port: resolved.resolvedPort,
+      database: db,
+      user: resolved.config.username,
+      password: resolved.password ?? '',
+      ssl: resolved.config.ssl ? { rejectUnauthorized: false } : undefined,
+      connectionTimeoutMillis: resolved.timeoutMs ?? 30_000
+    });
+    await client.connect();
+
+    this.pool.set(key, {
+      pg: client,
+      dispose: async () => {
+        await client.end();
+      }
+    });
+    return client;
+  }
+
+  async getMysqlConnection(
+    resolved: ResolvedConnectOptions,
+    database?: string
+  ): Promise<Connection> {
+    const db = database ?? resolved.config.database;
+    const key = this.poolKey(resolved.config.id, db);
+    const existing = this.pool.get(key);
+    if (existing?.mysql) {
+      return existing.mysql;
+    }
+
+    const connection = await mysql.createConnection({
+      host: resolved.resolvedHost,
+      port: resolved.resolvedPort,
+      database: db,
+      user: resolved.config.username,
+      password: resolved.password ?? '',
+      ssl: resolved.config.ssl ? {} : undefined,
+      connectTimeout: resolved.timeoutMs ?? 30_000
+    });
+
+    this.pool.set(key, {
+      mysql: connection,
+      dispose: async () => {
+        await connection.end();
+      }
+    });
+    return connection;
+  }
+
+  private async attachPooledClient(
+    resolved: ResolvedConnectOptions,
+    driverOptions: DbConnectOptions
+  ): Promise<void> {
+    const database = resolved.config.database;
+    if (resolved.config.driver === 'postgresql') {
+      driverOptions.pgClient = await this.getPgClient(resolved, database);
+      driverOptions.pooledDatabase = database;
+    } else if (resolved.config.driver === 'mysql') {
+      driverOptions.mysqlConnection = await this.getMysqlConnection(resolved, database);
+      driverOptions.pooledDatabase = database;
+    }
+  }
+
+  private poolKey(connectionId: string, database?: string): string {
+    return `${connectionId}:${database ?? ''}`;
   }
 
   private async requireConfig(connectionId: string): Promise<ConnectionConfig> {
@@ -57,7 +144,7 @@ export class ConnectionService {
 
   disposeAll(): void {
     for (const pooled of this.pool.values()) {
-      pooled.dispose();
+      void pooled.dispose();
     }
     this.pool.clear();
     this.tunnelManager.disposeAll();

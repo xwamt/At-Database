@@ -5,23 +5,28 @@ import type { QueryResult, TableStructure } from './types';
 
 export type PgConnectOptions = DbConnectOptions;
 
+interface PgSession {
+  client: Client;
+  owned: boolean;
+}
+
 export class PgClient implements DbClient {
   async testConnection(options: PgConnectOptions): Promise<void> {
-    const client = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      await client.query('SELECT 1');
+      await session.client.query('SELECT 1');
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
   async executeQuery(options: PgConnectOptions, sql: string): Promise<QueryResult> {
     const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
-    const client = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      const totalCount = await this.tryGetTotalCount(client, normalizedSql);
-      const result = await client.query(safeSql);
+      const totalCount = await this.tryGetTotalCount(session.client, normalizedSql);
+      const result = await session.client.query(safeSql);
       const columns = (result.fields ?? []).map((f) => ({
         name: f.name,
         dataType: String(f.dataTypeID)
@@ -35,43 +40,43 @@ export class PgClient implements DbClient {
         totalCount
       };
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
   async listDatabases(options: PgConnectOptions): Promise<string[]> {
-    const client = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      const result = await client.query(
+      const result = await session.client.query(
         "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname"
       );
       return result.rows.map((r) => String(r.datname));
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
   async listTables(options: PgConnectOptions, database: string): Promise<string[]> {
-    const client = await this.connect({ ...options, config: { ...options.config, database } });
+    const session = await this.connect({ ...options, config: { ...options.config, database } });
     try {
-      const result = await client.query(
+      const result = await session.client.query(
         `SELECT table_name FROM information_schema.tables
          WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
          ORDER BY table_name`
       );
       return result.rows.map((r) => String(r.table_name));
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
   async executeUpdate(options: PgConnectOptions, sql: string, params: unknown[]): Promise<number> {
-    const client = await this.connect(options);
+    const session = await this.connect(options);
     try {
-      const result = await client.query(sql, params);
+      const result = await session.client.query(sql, params);
       return result.rowCount ?? 0;
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
@@ -80,9 +85,9 @@ export class PgClient implements DbClient {
     database: string,
     table: string
   ): Promise<Array<{ name: string; dataType: string }>> {
-    const client = await this.connect({ ...options, config: { ...options.config, database } });
+    const session = await this.connect({ ...options, config: { ...options.config, database } });
     try {
-      const result = await client.query(
+      const result = await session.client.query(
         `SELECT column_name, data_type
          FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name = $1
@@ -94,7 +99,7 @@ export class PgClient implements DbClient {
         dataType: String(row.data_type)
       }));
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
@@ -103,17 +108,17 @@ export class PgClient implements DbClient {
     database: string,
     table: string
   ): Promise<TableStructure> {
-    const client = await this.connect({ ...options, config: { ...options.config, database } });
+    const session = await this.connect({ ...options, config: { ...options.config, database } });
     try {
       const [columnsResult, indexesResult, foreignKeysResult] = await Promise.all([
-        client.query(
+        session.client.query(
           `SELECT column_name, data_type, is_nullable, column_default
            FROM information_schema.columns
            WHERE table_schema = 'public' AND table_name = $1
            ORDER BY ordinal_position`,
           [table]
         ),
-        client.query(
+        session.client.query(
           `SELECT i.relname AS index_name,
                   ix.indisunique AS is_unique,
                   array_agg(a.attname ORDER BY ord.n) AS column_names
@@ -128,7 +133,7 @@ export class PgClient implements DbClient {
            ORDER BY i.relname`,
           [table]
         ),
-        client.query(
+        session.client.query(
           `SELECT tc.constraint_name AS name,
                   array_agg(kcu.column_name ORDER BY kcu.ordinal_position) AS columns,
                   ccu.table_name AS referenced_table,
@@ -178,11 +183,15 @@ export class PgClient implements DbClient {
         }))
       };
     } finally {
-      await client.end();
+      await this.release(session);
     }
   }
 
-  private async connect(options: PgConnectOptions): Promise<Client> {
+  private async connect(options: PgConnectOptions): Promise<PgSession> {
+    if (options.pgClient && options.pooledDatabase === options.config.database) {
+      return { client: options.pgClient, owned: false };
+    }
+
     const { config, password, timeoutMs = 30_000 } = options;
     const client = new Client({
       host: config.host,
@@ -194,7 +203,13 @@ export class PgClient implements DbClient {
       connectionTimeoutMillis: timeoutMs
     });
     await client.connect();
-    return client;
+    return { client, owned: true };
+  }
+
+  private async release(session: PgSession): Promise<void> {
+    if (session.owned) {
+      await session.client.end();
+    }
   }
 
   private async tryGetTotalCount(client: Client, sql: string): Promise<number | undefined> {
