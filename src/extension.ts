@@ -49,7 +49,8 @@ export function activate(context: vscode.ExtensionContext): void {
         context,
         connectionManager,
         createDbClient,
-        () => {
+        (connectionId) => {
+          connectionService?.invalidateConnection(connectionId);
           treeProvider.refresh();
         },
         sshTunnelManager,
@@ -67,7 +68,8 @@ export function activate(context: vscode.ExtensionContext): void {
         context,
         connectionManager,
         createDbClient,
-        () => {
+        (connectionId) => {
+          connectionService?.invalidateConnection(connectionId);
           treeProvider.refresh();
         },
         sshTunnelManager,
@@ -82,6 +84,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
+      connectionService?.invalidateConnection(item.connection.id);
       await connectionManager.deleteConnection(item.connection.id);
       treeProvider.refresh();
     }),

@@ -34,10 +34,15 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
     }
     if (element instanceof ConnectionTreeItem) {
       try {
-        const databases = await this.connectionService.withSql(element.connection.id, (options) => {
-          const client = createDbClient(element.connection.driver);
-          return client.listDatabases(options);
-        });
+        const connectionId = element.connection.id;
+        const databases = await this.connectionService.getCachedSchema(
+          `${connectionId}:databases`,
+          () =>
+            this.connectionService.withSql(connectionId, (options) => {
+              const client = createDbClient(element.connection.driver);
+              return client.listDatabases(options);
+            })
+        );
         element.clearError();
         return databases.map((db) => new DatabaseTreeItem(element.connection.id, db));
       } catch (err) {
@@ -52,13 +57,17 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       if (!connection) {
         return [];
       }
-      const tables = await this.connectionService.withSql(element.connectionId, (options) => {
-        const client = createDbClient(connection.driver);
-        return client.listTables(
-          { ...options, config: { ...options.config, database: element.database } },
-          element.database
-        );
-      });
+      const tables = await this.connectionService.getCachedSchema(
+        `${element.connectionId}:${element.database}:tables`,
+        () =>
+          this.connectionService.withSql(element.connectionId, (options) => {
+            const client = createDbClient(connection.driver);
+            return client.listTables(
+              { ...options, config: { ...options.config, database: element.database } },
+              element.database
+            );
+          })
+      );
       return tables.map(
         (table) => new TableTreeItem(element.connectionId, element.database, table)
       );

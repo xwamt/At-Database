@@ -131,7 +131,7 @@ export class ConnectionFormPanel {
     context: vscode.ExtensionContext,
     manager: ConnectionManager,
     getClient: (driver: SupportedDriver) => DbClient,
-    onSaved: () => void,
+    onSaved: (connectionId: string) => void,
     tunnelManager: SshTunnelManager,
     hostKeyStore: HostKeyStore,
     promptTrust: (fingerprint: string) => Promise<boolean>,
@@ -216,7 +216,7 @@ export class ConnectionFormPanel {
         if (payload.sshPassphrase) {
           await manager.saveSshPassphrase(config.id, String(payload.sshPassphrase));
         }
-        onSaved();
+        onSaved(config.id);
         panel.dispose();
       }
     });

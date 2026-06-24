@@ -7,6 +7,7 @@ import type { ResolvedConnectOptions } from './resolveConnect';
 import { toDriverOptions } from './resolveConnect';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
 import type { SshTunnelManager } from '../ssh/SshTunnelManager';
+import { SchemaCache } from './schemaCache';
 
 interface PooledSql {
   pg?: Client;
@@ -18,6 +19,7 @@ export class ConnectionService {
   private readonly pool = new Map<string, PooledSql>();
   private readonly disconnected = new Set<string>();
   private readonly reconnecting = new Set<string>();
+  private readonly schemaCache = new SchemaCache();
 
   constructor(
     private readonly manager: ConnectionManager,
@@ -29,6 +31,14 @@ export class ConnectionService {
 
   getConnectionStatus(connectionId: string): 'ready' | 'disconnected' {
     return this.disconnected.has(connectionId) ? 'disconnected' : 'ready';
+  }
+
+  invalidateConnection(connectionId: string): void {
+    this.schemaCache.invalidateConnection(connectionId);
+  }
+
+  getCachedSchema<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    return this.schemaCache.get(key, loader);
   }
 
   async resolveEndpoint(config: ConnectionConfig): Promise<{ host: string; port: number }> {
