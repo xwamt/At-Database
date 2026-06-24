@@ -13,7 +13,7 @@ npm run package:base
 2. Install with Cursor CLI:
 
 ```bash
-cursor --install-extension ./at-database-0.2.0.vsix
+cursor --install-extension ./at-database-0.3.0.vsix
 ```
 
 If `cursor` is not available in your shell, install from the Cursor UI extension panel by choosing "Install from VSIX".
@@ -34,8 +34,10 @@ If `cursor` is not available in your shell, install from the Cursor UI extension
 - Safety guardrails for risky SQL actions and safer query workflow
 - Table structure panel for schema inspection during query work
 
-## M3 Preview
+## M3 Scope (Completed)
 
-- Redis-first browsing and key/value workflows
-- Better query history, diagnostics, and session introspection
-- Expanded quality pass for UX polish and reliability
+- SSH tunnel support for secure remote database access
+- Redis browser for key/value inspection and workflows
+- Connection pooling for efficient multi-query sessions
+- 30s query timeout guardrail for long-running operations
+- Schema cache for faster table and column introspection
