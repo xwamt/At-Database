@@ -13,7 +13,8 @@ const webviewEntries = [
   ['webview/connection-form/main.ts', 'dist/webview/connection-form.js'],
   ['webview/query-workspace/main.ts', 'dist/webview/query-workspace.js'],
   ['webview/table-structure/main.ts', 'dist/webview/table-structure.js'],
-  ['webview/table-data/main.ts', 'dist/webview/table-data.js']
+  ['webview/table-data/main.ts', 'dist/webview/table-data.js'],
+  ['webview/redis-browser/main.ts', 'dist/webview/redis-browser.js']
 ];
 
 const contextConfigs = [

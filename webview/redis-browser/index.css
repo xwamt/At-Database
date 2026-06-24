@@ -1,0 +1,15 @@
+.redis-browser-shell {
+  padding: 1rem;
+  font-family: var(--vscode-font-family);
+  color: var(--vscode-foreground);
+}
+
+.redis-browser-shell__title {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+}
+
+.redis-browser-shell__hint {
+  margin: 0;
+  opacity: 0.8;
+}

@@ -184,8 +184,13 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
+        if (!connectionService) {
+          void vscode.window.showErrorMessage('Connection service is not available.');
+          return;
+        }
+
         const initialKey = item instanceof RedisKeyTreeItem ? item.key : undefined;
-        RedisBrowserPanel.open(context, connection, sqlService, redisClient, initialKey);
+        RedisBrowserPanel.open(context, connection, connectionService, redisClient, initialKey);
       }
     ),
     vscode.commands.registerCommand('dbManager.refresh', () => {
