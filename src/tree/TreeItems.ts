@@ -8,6 +8,18 @@ export class ConnectionTreeItem extends vscode.TreeItem {
     this.id = `conn:${connection.id}`;
     this.iconPath = new vscode.ThemeIcon('database');
   }
+
+  setError(message: string): void {
+    this.description = message;
+    this.tooltip = message;
+    this.iconPath = new vscode.ThemeIcon('error');
+  }
+
+  clearError(): void {
+    this.description = undefined;
+    this.tooltip = undefined;
+    this.iconPath = new vscode.ThemeIcon('database');
+  }
 }
 
 export class DatabaseTreeItem extends vscode.TreeItem {

@@ -1,16 +1,39 @@
 import * as vscode from 'vscode';
 import { ConnectionManager } from './config/ConnectionManager';
 import { createDbClient } from './db/DbClient';
+import { HostKeyStore } from './ssh/HostKeyStore';
+import { SshTunnelManager } from './ssh/SshTunnelManager';
 import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
 import { ConnectionTreeItem, TableTreeItem } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
 import { broadcastTheme } from './webview/panelTracker';
 import { QueryPanel } from './webview/QueryPanel';
 import { TableStructurePanel } from './webview/TableStructurePanel';
+import { TableDataPanel } from './webview/TableDataPanel';
+
+let tunnelManager: SshTunnelManager | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
-  const treeProvider = new ConnectionsTreeProvider(connectionManager);
+  const hostKeyStore = new HostKeyStore(context.globalState);
+  tunnelManager = new SshTunnelManager();
+
+  const promptTrust = async (fingerprint: string): Promise<boolean> => {
+    const result = await vscode.window.showWarningMessage(
+      `Unknown SSH host key fingerprint: ${fingerprint}. Trust this host?`,
+      { modal: true },
+      'Trust',
+      'Cancel'
+    );
+    return result === 'Trust';
+  };
+
+  const treeProvider = new ConnectionsTreeProvider(
+    connectionManager,
+    tunnelManager,
+    hostKeyStore,
+    promptTrust
+  );
 
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),
@@ -74,9 +97,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const queryConnection = { ...connection, database: item.database };
-      const escapedTable = item.table.replace(/"/g, '""');
-      const initialSql = `SELECT * FROM "${escapedTable}" LIMIT 100`;
-      QueryPanel.open(context, queryConnection, connectionManager, createDbClient, initialSql);
+      TableDataPanel.open(
+        context,
+        queryConnection,
+        item.database,
+        item.table,
+        connectionManager,
+        createDbClient
+      );
     }),
     vscode.commands.registerCommand('dbManager.showTableStructure', async (item?: TableTreeItem) => {
       if (!item) {
@@ -107,5 +135,6 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  // M1: no persistent pools
+  tunnelManager?.disposeAll();
+  tunnelManager = undefined;
 }
