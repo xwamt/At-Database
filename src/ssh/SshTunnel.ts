@@ -16,6 +16,12 @@ export class SshTunnel {
   private client?: Client;
   private server?: Server;
   private localPort?: number;
+  private disposed = false;
+  private onDisconnectHandler?: () => void;
+
+  setOnDisconnect(handler: () => void): void {
+    this.onDisconnectHandler = handler;
+  }
 
   async connect(
     config: ConnectionConfig,
@@ -37,6 +43,12 @@ export class SshTunnel {
     const createClient = deps.createClient ?? (() => new Client());
     const client = createClient();
     this.client = client;
+
+    client.on('close', () => {
+      if (!this.disposed) {
+        this.onDisconnectHandler?.();
+      }
+    });
 
     await new Promise<void>((resolve, reject) => {
       client.once('ready', resolve);
@@ -69,14 +81,12 @@ export class SshTunnel {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.server?.close();
     this.client?.end();
     this.server = undefined;
     this.client = undefined;
     this.localPort = undefined;
-  }
-
-  onClose(handler: () => void): void {
-    this.client?.on('close', handler);
+    this.onDisconnectHandler = undefined;
   }
 }

@@ -6,7 +6,8 @@ export class SshTunnelManager {
 
   async ensureTunnel(
     config: ConnectionConfig,
-    deps: SshTunnelDeps
+    deps: SshTunnelDeps,
+    onDisconnect?: (connectionId: string) => void
   ): Promise<{ host: string; port: number }> {
     if (!config.ssh?.enabled) {
       return { host: config.host, port: config.port };
@@ -16,6 +17,10 @@ export class SshTunnelManager {
     if (!tunnel) {
       tunnel = new SshTunnel();
       this.tunnels.set(config.id, tunnel);
+    }
+
+    if (onDisconnect) {
+      tunnel.setOnDisconnect(() => onDisconnect(config.id));
     }
 
     return tunnel.connect(config, deps);

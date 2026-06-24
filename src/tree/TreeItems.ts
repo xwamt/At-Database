@@ -15,6 +15,12 @@ export class ConnectionTreeItem extends vscode.TreeItem {
     this.iconPath = new vscode.ThemeIcon('error');
   }
 
+  setDisconnected(): void {
+    this.description = 'disconnected';
+    this.tooltip = 'SSH tunnel disconnected';
+    this.iconPath = new vscode.ThemeIcon('debug-disconnect');
+  }
+
   clearError(): void {
     this.description = undefined;
     this.tooltip = undefined;

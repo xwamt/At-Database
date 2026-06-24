@@ -24,7 +24,13 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
   async getChildren(element?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
     if (!element) {
       const connections = await this.manager.listConnections();
-      return connections.map((c) => new ConnectionTreeItem(c));
+      return connections.map((c) => {
+        const item = new ConnectionTreeItem(c);
+        if (this.connectionService.getConnectionStatus(c.id) === 'disconnected') {
+          item.setDisconnected();
+        }
+        return item;
+      });
     }
     if (element instanceof ConnectionTreeItem) {
       try {

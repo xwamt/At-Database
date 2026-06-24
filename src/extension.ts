@@ -18,6 +18,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
   const hostKeyStore = new HostKeyStore(context.globalState);
   const sshTunnelManager = new SshTunnelManager();
+  let treeProvider: ConnectionsTreeProvider | undefined;
 
   const promptTrust = async (fingerprint: string): Promise<boolean> => {
     const result = await vscode.window.showWarningMessage(
@@ -33,11 +34,12 @@ export function activate(context: vscode.ExtensionContext): void {
     connectionManager,
     sshTunnelManager,
     hostKeyStore,
-    promptTrust
+    promptTrust,
+    () => treeProvider?.refresh()
   );
   const sqlService = connectionService;
 
-  const treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService);
+  treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService);
 
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),

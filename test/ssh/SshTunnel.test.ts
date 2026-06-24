@@ -150,4 +150,53 @@ describe('SshTunnel', () => {
       socket.on('error', reject);
     });
   });
+
+  it('invokes onDisconnect when ssh client closes unexpectedly', async () => {
+    let mockClient!: EventEmitter & {
+      connect: ReturnType<typeof vi.fn>;
+      forwardOut: typeof forwardOutMock;
+      end: ReturnType<typeof vi.fn>;
+    };
+
+    ClientMock.mockImplementation(() => {
+      mockClient = new EventEmitter() as typeof mockClient;
+      mockClient.connect = vi.fn(() => {
+        queueMicrotask(() => mockClient.emit('ready'));
+      });
+      mockClient.forwardOut = forwardOutMock;
+      mockClient.end = vi.fn();
+      return mockClient;
+    });
+
+    const tunnel = new SshTunnel();
+    const onDisconnect = vi.fn();
+    tunnel.setOnDisconnect(onDisconnect);
+
+    const config = baseConfig({
+      ssh: {
+        enabled: true,
+        host: 'jump.example.com',
+        port: 22,
+        username: 'sshuser',
+        auth: 'password'
+      }
+    });
+
+    await tunnel.connect(config, {
+      ...createDeps(),
+      buildConnectConfig: vi.fn().mockResolvedValue({
+        host: 'jump.example.com',
+        port: 22,
+        username: 'sshuser',
+        password: 'ssh-pass'
+      })
+    });
+
+    mockClient.emit('close');
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+    tunnel.dispose();
+    mockClient.emit('close');
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
 });

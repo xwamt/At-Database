@@ -16,20 +16,35 @@ interface PooledSql {
 
 export class ConnectionService {
   private readonly pool = new Map<string, PooledSql>();
+  private readonly disconnected = new Set<string>();
+  private readonly reconnecting = new Set<string>();
 
   constructor(
     private readonly manager: ConnectionManager,
     private readonly tunnelManager: SshTunnelManager,
     private readonly hostKeyStore: HostKeyStore,
-    private readonly promptTrust: (fingerprint: string) => Promise<boolean>
+    private readonly promptTrust: (fingerprint: string) => Promise<boolean>,
+    private readonly onStatusChange?: () => void
   ) {}
 
+  getConnectionStatus(connectionId: string): 'ready' | 'disconnected' {
+    return this.disconnected.has(connectionId) ? 'disconnected' : 'ready';
+  }
+
   async resolveEndpoint(config: ConnectionConfig): Promise<{ host: string; port: number }> {
-    return this.tunnelManager.ensureTunnel(config, {
-      secrets: this.manager,
-      hostKeyStore: this.hostKeyStore,
-      promptTrust: this.promptTrust
-    });
+    const endpoint = await this.tunnelManager.ensureTunnel(
+      config,
+      {
+        secrets: this.manager,
+        hostKeyStore: this.hostKeyStore,
+        promptTrust: this.promptTrust
+      },
+      (connectionId) => {
+        void this.handleTunnelDisconnect(connectionId);
+      }
+    );
+    this.markReady(config.id);
+    return endpoint;
   }
 
   async getSqlOptions(connectionId: string): Promise<ResolvedConnectOptions> {
@@ -140,6 +155,47 @@ export class ConnectionService {
       throw new Error(`Connection not found: ${connectionId}`);
     }
     return config;
+  }
+
+  private async handleTunnelDisconnect(connectionId: string): Promise<void> {
+    if (this.reconnecting.has(connectionId)) {
+      return;
+    }
+    this.reconnecting.add(connectionId);
+
+    try {
+      this.disposePoolForConnection(connectionId);
+      this.tunnelManager.dispose(connectionId);
+      try {
+        const config = await this.requireConfig(connectionId);
+        await this.resolveEndpoint(config);
+      } catch {
+        this.markDisconnected(connectionId);
+      }
+    } finally {
+      this.reconnecting.delete(connectionId);
+    }
+  }
+
+  private disposePoolForConnection(connectionId: string): void {
+    const prefix = `${connectionId}:`;
+    for (const [key, pooled] of this.pool.entries()) {
+      if (key === connectionId || key.startsWith(prefix)) {
+        void pooled.dispose();
+        this.pool.delete(key);
+      }
+    }
+  }
+
+  private markDisconnected(connectionId: string): void {
+    this.disconnected.add(connectionId);
+    this.onStatusChange?.();
+  }
+
+  private markReady(connectionId: string): void {
+    if (this.disconnected.delete(connectionId)) {
+      this.onStatusChange?.();
+    }
   }
 
   disposeAll(): void {
