@@ -1,3 +1,4 @@
+import type Redis from 'ioredis';
 import type { Connection } from 'mysql2/promise';
 import type { Client } from 'pg';
 import type { ConnectionConfig } from '../config/schema';
@@ -13,6 +14,7 @@ export interface DbConnectOptions {
   timeoutMs?: number;
   pgClient?: Client;
   mysqlConnection?: Connection;
+  redis?: Redis;
   /** Database the pooled client is connected to; must match `config.database` to reuse. */
   pooledDatabase?: string;
 }

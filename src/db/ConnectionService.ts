@@ -1,3 +1,4 @@
+import Redis from 'ioredis';
 import { Client } from 'pg';
 import mysql, { type Connection } from 'mysql2/promise';
 import type { ConnectionManager } from '../config/ConnectionManager';
@@ -7,11 +8,13 @@ import type { ResolvedConnectOptions } from './resolveConnect';
 import { toDriverOptions } from './resolveConnect';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
 import type { SshTunnelManager } from '../ssh/SshTunnelManager';
+import { createRedis } from './RedisClient';
 import { SchemaCache } from './schemaCache';
 
 interface PooledSql {
   pg?: Client;
   mysql?: Connection;
+  redis?: Redis;
   dispose(): Promise<void>;
 }
 
@@ -80,6 +83,32 @@ export class ConnectionService {
     const resolved = await this.getSqlOptions(connectionId);
     const driverOptions = toDriverOptions(resolved);
     await this.attachPooledClient(resolved, driverOptions);
+    return fn(driverOptions);
+  }
+
+  async getRedisOptions(connectionId: string): Promise<ResolvedConnectOptions> {
+    const config = await this.requireConfig(connectionId);
+    if (config.driver !== 'redis') {
+      throw new Error('Not a Redis connection');
+    }
+
+    const password = await this.manager.getPassword(connectionId);
+    const endpoint = await this.resolveEndpoint(config);
+    return {
+      config,
+      password,
+      resolvedHost: endpoint.host,
+      resolvedPort: endpoint.port
+    };
+  }
+
+  async withRedis<T>(
+    connectionId: string,
+    fn: (driverOptions: DbConnectOptions) => Promise<T>
+  ): Promise<T> {
+    const resolved = await this.getRedisOptions(connectionId);
+    const driverOptions = toDriverOptions(resolved);
+    await this.attachPooledRedis(resolved, driverOptions);
     return fn(driverOptions);
   }
 
@@ -153,6 +182,35 @@ export class ConnectionService {
       driverOptions.mysqlConnection = await this.getMysqlConnection(resolved, database);
       driverOptions.pooledDatabase = database;
     }
+  }
+
+  private async attachPooledRedis(
+    resolved: ResolvedConnectOptions,
+    driverOptions: DbConnectOptions
+  ): Promise<void> {
+    const dbIndex = resolved.config.database ?? '0';
+    driverOptions.redis = await this.getRedisClient(resolved);
+    driverOptions.pooledDatabase = dbIndex;
+  }
+
+  async getRedisClient(resolved: ResolvedConnectOptions): Promise<Redis> {
+    const dbIndex = resolved.config.database ?? '0';
+    const key = this.poolKey(resolved.config.id, dbIndex);
+    const existing = this.pool.get(key);
+    if (existing?.redis) {
+      return existing.redis;
+    }
+
+    const client = createRedis(resolved);
+    await client.connect();
+
+    this.pool.set(key, {
+      redis: client,
+      dispose: async () => {
+        client.disconnect();
+      }
+    });
+    return client;
   }
 
   private poolKey(connectionId: string, database?: string): string {
