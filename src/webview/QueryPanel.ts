@@ -6,6 +6,7 @@ import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient
 import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
 import { buildUpdateCellStatement } from '../db/sqlUpdate';
 import type { QueryResult } from '../db/types';
+import { withTimeout } from '../db/withTimeout';
 import { analyzeSqlSafety } from '../safety/destructiveSql';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
@@ -155,8 +156,12 @@ export class QueryPanel {
           const baseSql = lastSqlByPanelId.get(panelId) ?? initialSql ?? 'SELECT 1';
           const allowedColumns = allowedColumnsByPanelId.get(panelId) ?? [];
           const pageSql = rebuildSql(baseSql, parsePaginationOptions(message), allowedColumns);
-          const result = await connectionService.withSql(connection.id, (options) =>
-            client.executeQuery(options, pageSql)
+          const result = await withTimeout(
+            connectionService.withSql(connection.id, (options) =>
+              client.executeQuery(options, pageSql)
+            ),
+            30_000,
+            'Query timed out after 30s'
           );
           panel.webview.postMessage({ type: 'pageResult', panelId, result });
         } catch (error) {
@@ -229,8 +234,12 @@ async function executeAndReply(
   panelId: string
 ): Promise<QueryResult | undefined> {
   try {
-    const result = await connectionService.withSql(connection.id, (options) =>
-      client.executeQuery(options, sql)
+    const result = await withTimeout(
+      connectionService.withSql(connection.id, (options) =>
+        client.executeQuery(options, sql)
+      ),
+      30_000,
+      'Query timed out after 30s'
     );
     webview.postMessage({ type: 'queryResult', panelId, result });
     return result;
