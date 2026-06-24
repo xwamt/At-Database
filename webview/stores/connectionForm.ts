@@ -1,7 +1,16 @@
 import { defineStore } from 'pinia';
 import { reactive } from 'vue';
 
-export type ConnectionDriver = 'postgresql' | 'mysql';
+export type ConnectionDriver = 'postgresql' | 'mysql' | 'redis';
+
+export interface SshFormState {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  auth: 'password' | 'privateKey';
+  privateKeyPath: string;
+}
 
 export interface ConnectionFormState {
   label: string;
@@ -12,6 +21,9 @@ export interface ConnectionFormState {
   username: string;
   password: string;
   ssl: boolean;
+  ssh: SshFormState;
+  sshPassword: string;
+  sshPassphrase: string;
   testing: boolean;
   saving: boolean;
   testResult: { ok: boolean; message: string } | null;
@@ -30,8 +42,24 @@ const defaultsByDriver: Record<
     port: 3306,
     database: 'mysql',
     username: 'root'
+  },
+  redis: {
+    port: 6379,
+    database: '0',
+    username: ''
   }
 };
+
+function createDefaultSshState(): SshFormState {
+  return {
+    enabled: false,
+    host: '',
+    port: 22,
+    username: '',
+    auth: 'password',
+    privateKeyPath: ''
+  };
+}
 
 function createDefaultState(): ConnectionFormState {
   return {
@@ -43,6 +71,9 @@ function createDefaultState(): ConnectionFormState {
     username: 'postgres',
     password: '',
     ssl: false,
+    ssh: createDefaultSshState(),
+    sshPassword: '',
+    sshPassphrase: '',
     testing: false,
     saving: false,
     testResult: null
@@ -50,7 +81,20 @@ function createDefaultState(): ConnectionFormState {
 }
 
 function pickDriver(input: unknown): ConnectionDriver {
-  return input === 'mysql' ? 'mysql' : 'postgresql';
+  if (input === 'mysql') return 'mysql';
+  if (input === 'redis') return 'redis';
+  return 'postgresql';
+}
+
+function hydrateSsh(input?: Partial<SshFormState> | null): SshFormState {
+  return {
+    enabled: Boolean(input?.enabled),
+    host: String(input?.host ?? ''),
+    port: Number(input?.port ?? 22),
+    username: String(input?.username ?? ''),
+    auth: input?.auth === 'privateKey' ? 'privateKey' : 'password',
+    privateKeyPath: String(input?.privateKeyPath ?? '')
+  };
 }
 
 export const useConnectionFormStore = defineStore('connection-form', () => {
@@ -67,6 +111,9 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
     state.username = String(input?.username ?? driverDefaults.username);
     state.password = String(input?.password ?? '');
     state.ssl = Boolean(input?.ssl);
+    state.ssh = hydrateSsh(input?.ssh);
+    state.sshPassword = '';
+    state.sshPassphrase = '';
     state.testing = false;
     state.saving = false;
     state.testResult = null;
@@ -81,7 +128,7 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
   }
 
   function payload(): Record<string, unknown> {
-    return {
+    const result: Record<string, unknown> = {
       label: state.label,
       driver: state.driver,
       host: state.host,
@@ -89,8 +136,18 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
       database: state.database,
       username: state.username,
       password: state.password,
-      ssl: state.ssl
+      ssl: state.ssl,
+      ssh: { ...state.ssh }
     };
+
+    if (state.sshPassword) {
+      result.sshPassword = state.sshPassword;
+    }
+    if (state.sshPassphrase) {
+      result.sshPassphrase = state.sshPassphrase;
+    }
+
+    return result;
   }
 
   return {

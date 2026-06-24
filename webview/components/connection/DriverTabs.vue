@@ -1,18 +1,19 @@
 <script setup lang="ts">
 const props = defineProps<{
-  modelValue: 'postgresql' | 'mysql';
+  modelValue: 'postgresql' | 'mysql' | 'redis';
 }>();
 
 const emit = defineEmits<{
-  (event: 'update:modelValue', value: 'postgresql' | 'mysql'): void;
+  (event: 'update:modelValue', value: 'postgresql' | 'mysql' | 'redis'): void;
 }>();
 
-const drivers: Array<{ value: 'postgresql' | 'mysql'; label: string }> = [
+const drivers: Array<{ value: 'postgresql' | 'mysql' | 'redis'; label: string }> = [
   { value: 'postgresql', label: 'PostgreSQL' },
-  { value: 'mysql', label: 'MySQL' }
+  { value: 'mysql', label: 'MySQL' },
+  { value: 'redis', label: 'Redis' }
 ];
 
-function selectDriver(value: 'postgresql' | 'mysql'): void {
+function selectDriver(value: 'postgresql' | 'mysql' | 'redis'): void {
   emit('update:modelValue', value);
 }
 </script>
@@ -35,7 +36,7 @@ function selectDriver(value: 'postgresql' | 'mysql'): void {
 <style scoped>
 .driver-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--atdb-border);
   border-radius: 8px;
   overflow: hidden;

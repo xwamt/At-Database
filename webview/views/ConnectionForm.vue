@@ -18,12 +18,20 @@ interface BridgeApi {
 interface InitialConnection {
   id?: string;
   label?: string;
-  driver?: 'postgresql' | 'mysql';
+  driver?: 'postgresql' | 'mysql' | 'redis';
   host?: string;
   port?: number;
   database?: string;
   username?: string;
   ssl?: boolean;
+  ssh?: {
+    enabled?: boolean;
+    host?: string;
+    port?: number;
+    username?: string;
+    auth?: 'password' | 'privateKey';
+    privateKeyPath?: string;
+  };
 }
 
 const props = defineProps<{
@@ -42,6 +50,10 @@ function t(key: string): string {
 const isEditMode = computed(() => Boolean(props.initial?.id));
 const title = computed(() =>
   isEditMode.value ? t('connectionForm.titleEdit') : t('connectionForm.titleNew')
+);
+const isRedis = computed(() => store.state.driver === 'redis');
+const databaseLabel = computed(() =>
+  isRedis.value ? t('connectionForm.dbIndex') : t('connectionForm.database')
 );
 
 const unsubscribeTestResult = props.bridge.on('testResult', (message) => {
@@ -64,7 +76,8 @@ watch(
     port: store.state.port,
     database: store.state.database,
     username: store.state.username,
-    ssl: store.state.ssl
+    ssl: store.state.ssl,
+    ssh: { ...store.state.ssh }
   }),
   (next) => {
     props.bridge.setState(next);
@@ -120,7 +133,7 @@ onBeforeUnmount(() => {
             <input v-model.number="store.state.port" class="dbx-input" type="number" min="1" max="65535" required />
           </label>
           <label class="field">
-            <span>{{ t('connectionForm.database') }}</span>
+            <span>{{ databaseLabel }}</span>
             <input v-model="store.state.database" class="dbx-input" type="text" required />
           </label>
         </div>
@@ -129,7 +142,7 @@ onBeforeUnmount(() => {
       <div class="section">
         <div class="section-title">{{ t('connectionForm.credentials') }}</div>
         <div class="field-grid">
-          <label class="field">
+          <label v-if="!isRedis" class="field">
             <span>{{ t('connectionForm.username') }}</span>
             <input v-model="store.state.username" class="dbx-input" type="text" required />
           </label>
@@ -143,6 +156,59 @@ onBeforeUnmount(() => {
           <span>{{ t('connectionForm.ssl') }}</span>
         </label>
       </div>
+
+      <details class="section ssh-section" :open="store.state.ssh.enabled">
+        <summary class="ssh-summary">
+          <span class="section-title">{{ t('connectionForm.sshTitle') }}</span>
+          <label class="toggle" @click.stop>
+            <input v-model="store.state.ssh.enabled" type="checkbox" />
+            <span>{{ t('connectionForm.sshEnable') }}</span>
+          </label>
+        </summary>
+
+        <div v-if="store.state.ssh.enabled" class="ssh-fields">
+          <div class="field-grid">
+            <label class="field">
+              <span>{{ t('connectionForm.sshHost') }}</span>
+              <input v-model="store.state.ssh.host" class="dbx-input" type="text" required />
+            </label>
+            <label class="field">
+              <span>{{ t('connectionForm.sshPort') }}</span>
+              <input
+                v-model.number="store.state.ssh.port"
+                class="dbx-input"
+                type="number"
+                min="1"
+                max="65535"
+                required
+              />
+            </label>
+            <label class="field">
+              <span>{{ t('connectionForm.sshUsername') }}</span>
+              <input v-model="store.state.ssh.username" class="dbx-input" type="text" required />
+            </label>
+            <label class="field">
+              <span>{{ t('connectionForm.sshAuth') }}</span>
+              <select v-model="store.state.ssh.auth" class="dbx-input">
+                <option value="password">{{ t('connectionForm.sshAuthPassword') }}</option>
+                <option value="privateKey">{{ t('connectionForm.sshAuthPrivateKey') }}</option>
+              </select>
+            </label>
+            <label v-if="store.state.ssh.auth === 'privateKey'" class="field field-span-2">
+              <span>{{ t('connectionForm.sshPrivateKeyPath') }}</span>
+              <input v-model="store.state.ssh.privateKeyPath" class="dbx-input" type="text" required />
+            </label>
+            <label v-if="store.state.ssh.auth === 'password'" class="field">
+              <span>{{ t('connectionForm.sshPassword') }}</span>
+              <input v-model="store.state.sshPassword" class="dbx-input" type="password" />
+            </label>
+            <label v-if="store.state.ssh.auth === 'privateKey'" class="field">
+              <span>{{ t('connectionForm.sshPassphrase') }}</span>
+              <input v-model="store.state.sshPassphrase" class="dbx-input" type="password" />
+            </label>
+          </div>
+        </div>
+      </details>
 
       <div class="status-row">
         <span v-if="store.state.testResult" :class="store.state.testResult.ok ? 'ok' : 'error'">
@@ -206,6 +272,28 @@ onBeforeUnmount(() => {
   letter-spacing: 0.06em;
 }
 
+.ssh-section {
+  padding: 0;
+}
+
+.ssh-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ssh-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ssh-fields {
+  padding: 0 12px 12px;
+}
+
 .field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -216,6 +304,10 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 6px;
   font-size: 12px;
+}
+
+.field-span-2 {
+  grid-column: span 2;
 }
 
 .dbx-input {
