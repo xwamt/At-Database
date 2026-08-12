@@ -9,6 +9,8 @@ export interface RedisKeyDetailState {
   value: unknown;
   ttl: number;
   truncated: boolean;
+  display?: 'text' | 'base64';
+  byteLength?: number;
 }
 
 export interface RedisScanResultMessage {
@@ -24,6 +26,8 @@ export interface RedisKeyDetailMessage {
   value: unknown;
   ttl: number;
   truncated: boolean;
+  display?: 'text' | 'base64';
+  byteLength?: number;
 }
 
 export interface RedisErrorMessage {
@@ -105,7 +109,9 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
       keyType: payload.keyType,
       value: payload.value,
       ttl: payload.ttl,
-      truncated: payload.truncated
+      truncated: payload.truncated,
+      display: payload.display,
+      byteLength: payload.byteLength
     };
   }
 

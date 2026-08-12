@@ -1,12 +1,19 @@
 import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
+import { driverIconUri } from './driverIcons';
 
 export class ConnectionTreeItem extends vscode.TreeItem {
-  constructor(public readonly connection: ConnectionConfig) {
+  private readonly defaultIcon: vscode.Uri;
+
+  constructor(
+    public readonly connection: ConnectionConfig,
+    extensionUri: vscode.Uri
+  ) {
     super(connection.label, vscode.TreeItemCollapsibleState.Collapsed);
     this.contextValue = connection.driver === 'redis' ? 'connectionRedis' : 'connection';
     this.id = `conn:${connection.id}`;
-    this.iconPath = new vscode.ThemeIcon('database');
+    this.defaultIcon = driverIconUri(extensionUri, connection.driver);
+    this.iconPath = this.defaultIcon;
   }
 
   setError(message: string): void {
@@ -24,7 +31,7 @@ export class ConnectionTreeItem extends vscode.TreeItem {
   clearError(): void {
     this.description = undefined;
     this.tooltip = undefined;
-    this.iconPath = new vscode.ThemeIcon('database');
+    this.iconPath = this.defaultIcon;
   }
 }
 
@@ -36,6 +43,7 @@ export class DatabaseTreeItem extends vscode.TreeItem {
     super(database, vscode.TreeItemCollapsibleState.Collapsed);
     this.contextValue = 'database';
     this.id = `db:${connectionId}:${database}`;
+    this.iconPath = new vscode.ThemeIcon('database');
   }
 }
 
@@ -49,6 +57,11 @@ export class TableTreeItem extends vscode.TreeItem {
     this.contextValue = 'table';
     this.id = `table:${connectionId}:${database}:${table}`;
     this.iconPath = new vscode.ThemeIcon('table');
+    this.command = {
+      command: 'dbManager.openTable',
+      title: 'Open Table',
+      arguments: [this]
+    };
   }
 }
 
@@ -85,5 +98,10 @@ export class RedisKeyTreeItem extends vscode.TreeItem {
     this.contextValue = 'redisKey';
     this.id = `redis-key:${connectionId}:${key}`;
     this.iconPath = new vscode.ThemeIcon('key');
+    this.command = {
+      command: 'dbManager.openRedis',
+      title: 'Open Redis Browser',
+      arguments: [this]
+    };
   }
 }

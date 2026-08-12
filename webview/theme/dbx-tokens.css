@@ -1,0 +1,138 @@
+/* DBX-style design tokens mapped to VS Code theme */
+:root {
+  --background: var(--vscode-editor-background, #ffffff);
+  --foreground: var(--vscode-editor-foreground, #1e1e1e);
+  --card: var(--vscode-editor-background, #ffffff);
+  --card-foreground: var(--vscode-editor-foreground, #1e1e1e);
+  --popover: var(--vscode-dropdown-background, #ffffff);
+  --popover-foreground: var(--vscode-dropdown-foreground, #1e1e1e);
+  --primary: var(--vscode-button-background, #0078d4);
+  --primary-foreground: var(--vscode-button-foreground, #ffffff);
+  --secondary: var(--vscode-input-background, #f3f3f3);
+  --secondary-foreground: var(--vscode-input-foreground, #1e1e1e);
+  --muted: var(--vscode-tab-inactiveBackground, #f5f5f5);
+  --muted-foreground: var(--vscode-descriptionForeground, #717171);
+  --accent: var(--vscode-list-hoverBackground, #e8e8e8);
+  --accent-foreground: var(--vscode-list-activeSelectionForeground, #1e1e1e);
+  --destructive: var(--vscode-errorForeground, #e51400);
+  --border: var(--vscode-panel-border, #e5e5e5);
+  --input: var(--vscode-input-border, #cecece);
+  --ring: var(--vscode-focusBorder, #0078d4);
+  --radius: 0.5rem;
+  --data-grid-row-number-default-bg: var(--vscode-editorGroupHeader-tabsBackground, #efefef);
+  --font-sans: var(--vscode-font-family, system-ui, sans-serif);
+  --font-mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+}
+
+body.vscode-dark,
+body.vscode-high-contrast {
+  --background: var(--vscode-editor-background, #1e1e1e);
+  --foreground: var(--vscode-editor-foreground, #cccccc);
+  --muted: var(--vscode-tab-inactiveBackground, #2d2d2d);
+  --muted-foreground: var(--vscode-descriptionForeground, #9d9d9d);
+  --accent: var(--vscode-list-hoverBackground, #2a2d2e);
+  --border: var(--vscode-panel-border, #3c3c3c);
+  --data-grid-row-number-default-bg: var(--vscode-editorGroupHeader-tabsBackground, #efefef);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--vscode-font-size, 13px);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* Type badge colors (from DBX typeColorClass) */
+.dbx-type-int { color: #3b82f6; }
+.dbx-type-float { color: #06b6d4; }
+.dbx-type-string { color: #22c55e; }
+.dbx-type-bool { color: #f97316; }
+.dbx-type-time { color: #a855f7; }
+.dbx-type-json { color: #ec4899; }
+.dbx-type-uuid { color: #f59e0b; }
+.dbx-type-binary { color: #f87171; }
+.dbx-type-default { color: var(--muted-foreground); }
+
+.dbx-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dbx-btn:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+.dbx-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.dbx-btn-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+
+.dbx-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+
+.dbx-chip-muted {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted) 30%, transparent);
+}
+
+.dbx-badge-table {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, #22c55e 40%, var(--border));
+  background: color-mix(in srgb, #22c55e 12%, transparent);
+  color: #15803d;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+body.vscode-dark .dbx-badge-table {
+  color: #86efac;
+}
+
+.dbx-badge-redis {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, #ef4444 40%, var(--border));
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+  color: #b91c1c;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+body.vscode-dark .dbx-badge-redis {
+  color: #fca5a5;
+}

@@ -43,7 +43,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const sqlService = connectionService;
 
-  treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService);
+  treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService, context.extensionUri);
 
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => broadcastTheme()),
@@ -142,6 +142,7 @@ export function activate(context: vscode.ExtensionContext): void {
         item.database,
         item.table,
         connectionManager,
+        sqlService,
         createDbClient
       );
     }),

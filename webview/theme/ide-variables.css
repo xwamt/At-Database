@@ -1,3 +1,5 @@
+@import './dbx-tokens.css';
+
 :root {
   --atdb-bg: var(--vscode-editor-background);
   --atdb-fg: var(--vscode-editor-foreground);

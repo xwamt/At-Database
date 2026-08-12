@@ -8,12 +8,17 @@ export type RedisValue =
 
 export type RedisValueType = RedisValue['type'];
 
+export type RedisStringDisplay = 'text' | 'base64';
+
 export interface RedisKeyDetail {
   key: string;
   type: RedisValueType;
   value: RedisValue['value'];
   ttl: number;
   truncated: boolean;
+  /** Present for string values that contain non-text bytes. */
+  display?: RedisStringDisplay;
+  byteLength?: number;
 }
 
 export interface RedisScanResult {

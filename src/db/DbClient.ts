@@ -8,6 +8,11 @@ import type { QueryResult, TableStructure } from './types';
 
 export type SupportedDriver = ConnectionConfig['driver'] | 'mysql';
 
+export interface SqlStatement {
+  sql: string;
+  params: unknown[];
+}
+
 export interface DbConnectOptions {
   config: ConnectionConfig;
   password?: string;
@@ -23,6 +28,7 @@ export interface DbClient {
   testConnection(options: DbConnectOptions): Promise<void>;
   executeQuery(options: DbConnectOptions, sql: string): Promise<QueryResult>;
   executeUpdate(options: DbConnectOptions, sql: string, params: unknown[]): Promise<number>;
+  executeTransaction(options: DbConnectOptions, statements: SqlStatement[]): Promise<void>;
   listDatabases(options: DbConnectOptions): Promise<string[]>;
   listTables(options: DbConnectOptions, database: string): Promise<string[]>;
   listColumns(
@@ -30,6 +36,7 @@ export interface DbClient {
     database: string,
     table: string
   ): Promise<Array<{ name: string; dataType: string }>>;
+  isView(options: DbConnectOptions, database: string, table: string): Promise<boolean>;
   getTableStructure(
     options: DbConnectOptions,
     database: string,

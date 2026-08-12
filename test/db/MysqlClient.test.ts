@@ -79,6 +79,20 @@ describe('MysqlClient', () => {
     expect(affected).toBe(2);
   });
 
+  it('lists tables when information_schema returns uppercase column names', async () => {
+    const connection = {
+      query: vi.fn().mockResolvedValueOnce([[{ TABLE_NAME: 'users' }, { TABLE_NAME: 'orders' }]]),
+      execute: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined)
+    };
+    createConnectionMock.mockResolvedValue(connection);
+
+    const client = new MysqlClient();
+    const tables = await client.listTables({ config: createConfig() }, 'app');
+
+    expect(tables).toEqual(['users', 'orders']);
+  });
+
   it('lists databases and table metadata', async () => {
     const connection = {
       query: vi
@@ -161,7 +175,8 @@ describe('MysqlClient', () => {
       {
         name: 'PRIMARY',
         columns: ['id'],
-        unique: true
+        unique: true,
+        primary: true
       }
     ]);
     expect(structure.foreignKeys).toEqual([
@@ -172,5 +187,18 @@ describe('MysqlClient', () => {
         referencedColumns: ['id']
       }
     ]);
+    expect(structure.primaryKeyColumns).toEqual(['id']);
+  });
+
+  it('detects views via information_schema', async () => {
+    const connection = {
+      query: vi.fn().mockResolvedValueOnce([[{ table_type: 'VIEW' }]]),
+      execute: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined)
+    };
+    createConnectionMock.mockResolvedValue(connection);
+
+    const client = new MysqlClient();
+    await expect(client.isView({ config: createConfig() }, 'app', 'v_users')).resolves.toBe(true);
   });
 });

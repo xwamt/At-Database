@@ -1,4 +1,5 @@
 import type { SupportedDriver } from './DbClient';
+import { quoteIdentifier } from './sqlIdentifiers';
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -56,13 +57,6 @@ function normalizeColumn(value: string, allowed: Set<string>, label: string): st
     throw new Error(`Invalid ${label} column: ${normalized}`);
   }
   return normalized;
-}
-
-function quoteIdentifier(driver: SupportedDriver, identifier: string): string {
-  if (driver === 'mysql') {
-    return `\`${identifier}\``;
-  }
-  return `"${identifier}"`;
 }
 
 function placeholder(driver: SupportedDriver, index: number): string {

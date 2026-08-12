@@ -27,25 +27,67 @@ function createPackagedManifest(sourceManifest) {
   };
 }
 
-async function prunePackagedDependencies(directory) {
+const PRUNE_DEPENDENCY_DIRS = new Set([
+  'test',
+  'tests',
+  'example',
+  'examples',
+  '.github',
+  'doc',
+  'docs',
+  'coverage',
+  'benchmark',
+  'benchmarks'
+]);
+
+async function prunePackagedTree(directory, options = {}) {
+  const { maps = false, declarations = false, markdown = false, dependencyDirs = false } = options;
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+
+  if (dependencyDirs) {
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory() && PRUNE_DEPENDENCY_DIRS.has(entry.name))
+        .map((entry) => rm(join(entry.parentPath, entry.name), { recursive: true, force: true }))
+    );
+  }
+
   await Promise.all(
     entries
-      .filter((entry) => entry.isDirectory() && ['test', 'tests', 'example', 'examples', '.github'].includes(entry.name))
-      .map((entry) => rm(join(entry.parentPath, entry.name), { recursive: true, force: true }))
-  );
-  await Promise.all(
-    entries
-      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+      .filter((entry) => {
+        if (!entry.isFile()) {
+          return false;
+        }
+        if (maps && entry.name.endsWith('.map')) {
+          return true;
+        }
+        if (declarations && entry.name.endsWith('.d.ts')) {
+          return true;
+        }
+        if (markdown && entry.name.toLowerCase().endsWith('.md')) {
+          return true;
+        }
+        return false;
+      })
       .map((entry) => rm(join(entry.parentPath, entry.name), { force: true }))
   );
+}
+
+async function prunePackagedDependencies(directory) {
+  await prunePackagedTree(directory, {
+    maps: true,
+    markdown: true,
+    dependencyDirs: true
+  });
 }
 
 await rm(stage, { recursive: true, force: true });
 await mkdir(stage, { recursive: true });
 await cp(join(root, 'dist'), join(stage, 'dist'), { recursive: true });
+await prunePackagedTree(join(stage, 'dist'), { maps: true });
 await cp(join(root, 'media'), join(stage, 'media'), { recursive: true });
-await cp(join(root, 'webview'), join(stage, 'webview'), { recursive: true });
+await mkdir(join(stage, 'webview', 'theme'), { recursive: true });
+await cp(join(root, 'webview', 'theme'), join(stage, 'webview', 'theme'), { recursive: true });
 await cp(join(root, '.vscodeignore'), join(stage, '.vscodeignore'));
 await writeFile(join(stage, 'package.json'), `${JSON.stringify(createPackagedManifest(manifest), null, 2)}\n`, 'utf8');
 await writeFile(join(stage, 'README.md'), '# AT Database\n', 'utf8');

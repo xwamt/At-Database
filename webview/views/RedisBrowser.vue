@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.vue';
 import {
   useRedisBrowserStore,
   type RedisKeyDetailState,
   type RedisValueType
 } from '../stores/redisBrowser';
+import '../theme/ide-variables.css';
+import { base64ToHexDump } from '../utils/redisHexDump';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
@@ -36,9 +39,113 @@ let unsubscribeError: (() => void) | null = null;
 
 const hasMoreKeys = computed(() => store.cursor !== '0');
 const canEdit = computed(
-  () => store.detail?.keyType === 'string' || store.detail?.keyType === 'hash'
+  () =>
+    store.detail?.display !== 'base64' &&
+    (store.detail?.keyType === 'string' || store.detail?.keyType === 'hash')
 );
 const showTruncatedWarning = computed(() => Boolean(store.detail?.truncated));
+const isBinaryString = computed(
+  () => store.detail?.keyType === 'string' && store.detail.display === 'base64'
+);
+const binaryHexRows = computed(() => {
+  if (!isBinaryString.value || typeof store.detail?.value !== 'string') {
+    return [];
+  }
+  return base64ToHexDump(store.detail.value);
+});
+
+const usesDataGrid = computed(() => {
+  const detail = store.detail;
+  if (!detail) {
+    return false;
+  }
+  if (detail.keyType === 'string') {
+    return isBinaryString.value;
+  }
+  return ['hash', 'list', 'set', 'zset', 'stream'].includes(detail.keyType);
+});
+
+const gridResult = computed((): DbxGridResult | null => {
+  const detail = store.detail;
+  if (!detail) {
+    return null;
+  }
+
+  if (detail.keyType === 'string' && isBinaryString.value) {
+    return {
+      columns: [
+        { name: 'offset', dataType: 'string' },
+        { name: 'hex', dataType: 'binary' },
+        { name: 'ascii', dataType: 'string' }
+      ],
+      rows: binaryHexRows.value.map((row) => ({
+        offset: row.offset.toString(16).padStart(8, '0'),
+        hex: row.hex,
+        ascii: row.ascii
+      })),
+      totalCount: binaryHexRows.value.length
+    };
+  }
+
+  if (detail.keyType === 'hash') {
+    return {
+      columns: [
+        { name: 'field', dataType: 'string' },
+        { name: 'value', dataType: 'string' }
+      ],
+      rows: editHashFields.value.map((entry) => ({
+        field: entry.field,
+        value: entry.value
+      })),
+      totalCount: editHashFields.value.length
+    };
+  }
+
+  if (detail.keyType === 'list' || detail.keyType === 'set') {
+    const rows = asIndexedRows(detail.value);
+    return {
+      columns: [
+        { name: 'index', dataType: 'int' },
+        { name: 'value', dataType: 'string' }
+      ],
+      rows: rows.map((row) => ({ index: row.index, value: row.text })),
+      totalCount: rows.length
+    };
+  }
+
+  if (detail.keyType === 'zset') {
+    const rows = asZsetEntries(detail.value);
+    return {
+      columns: [
+        { name: 'member', dataType: 'string' },
+        { name: 'score', dataType: 'float' }
+      ],
+      rows: rows.map((entry) => ({ member: entry.member, score: entry.score })),
+      totalCount: rows.length
+    };
+  }
+
+  if (detail.keyType === 'stream') {
+    const rows = asStreamEntries(detail.value);
+    return {
+      columns: [
+        { name: 'id', dataType: 'string' },
+        { name: 'fields', dataType: 'json' }
+      ],
+      rows: rows.map((entry) => ({
+        id: entry.id,
+        fields: formatStreamFields(entry.fields)
+      })),
+      totalCount: rows.length
+    };
+  }
+
+  return null;
+});
+
+const gridEditable = computed(
+  () => canEdit.value && store.detail?.keyType === 'hash'
+);
 
 const ttlDisplay = computed(() => {
   const ttl = store.detail?.ttl;
@@ -217,6 +324,20 @@ function deleteKey(): void {
   store.removeKey(key);
 }
 
+function handleGridCellUpdate(payload: {
+  rowIndex: number;
+  column: string;
+  value: string;
+}): void {
+  if (store.detail?.keyType !== 'hash' || payload.column !== 'value') {
+    return;
+  }
+  const row = editHashFields.value[payload.rowIndex];
+  if (row) {
+    row.value = payload.value;
+  }
+}
+
 function formatKeyType(keyType: RedisValueType | undefined): string {
   return keyType ?? 'unknown';
 }
@@ -257,6 +378,10 @@ function asStreamEntries(
   });
 }
 
+function asIndexedRows(value: unknown): Array<{ index: number; text: string }> {
+  return asStringList(value).map((text, index) => ({ index, text }));
+}
+
 function formatStreamFields(fields: Record<string, string>): string {
   return Object.entries(fields)
     .map(([field, value]) => `${field}=${value}`)
@@ -293,6 +418,8 @@ onMounted(() => {
       value?: unknown;
       ttl?: number;
       truncated?: boolean;
+      display?: 'text' | 'base64';
+      byteLength?: number;
     };
     if (!message.panelId || !message.key || !message.keyType) {
       return;
@@ -303,7 +430,9 @@ onMounted(() => {
       keyType: message.keyType,
       value: message.value,
       ttl: Number(message.ttl ?? -1),
-      truncated: Boolean(message.truncated)
+      truncated: Boolean(message.truncated),
+      display: message.display,
+      byteLength: message.byteLength
     });
   });
 
@@ -346,42 +475,64 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="redis-browser-root dbx-surface">
-    <header class="redis-toolbar dbx-border">
-      <span class="connection-label">{{ store.connectionLabel }}</span>
-      <label class="pattern-field">
-        <span class="field-label">Pattern</span>
+  <div class="redis-browser-root">
+    <header class="redis-header">
+      <span class="dbx-badge-redis">Redis</span>
+      <span class="dbx-chip">{{ store.connectionLabel }}</span>
+      <span class="dbx-chip dbx-chip-muted">{{ store.keys.length }} keys</span>
+      <label class="pattern-inline">
+        <span class="pattern-label">Pattern</span>
         <input
           v-model="patternInput"
-          class="dbx-input pattern-input"
+          class="pattern-input"
           type="text"
           spellcheck="false"
           @keydown.enter="scanKeys(true)"
         />
       </label>
-      <button class="dbx-button primary" :disabled="store.loading" @click="scanKeys(true)">
+      <button type="button" class="dbx-btn dbx-btn-primary" :disabled="store.loading" @click="scanKeys(true)">
         Refresh
       </button>
-      <div v-if="store.detail" class="ttl-controls">
-        <span class="ttl-display">{{ ttlDisplay }}</span>
+      <template v-if="store.detail">
+        <span class="dbx-chip">{{ store.detail.key }}</span>
+        <span class="dbx-chip dbx-chip-muted">{{ formatKeyType(store.detail.keyType) }}</span>
+        <span v-if="isBinaryString" class="dbx-chip dbx-chip-muted">
+          binary {{ store.detail.byteLength ?? 0 }} bytes
+        </span>
+        <span class="dbx-chip dbx-chip-muted">{{ ttlDisplay }}</span>
         <input
           v-model="editTtlSeconds"
-          class="dbx-input ttl-input"
+          class="ttl-input"
           type="number"
           min="0"
-          placeholder="TTL seconds"
+          placeholder="TTL"
         />
-        <button class="dbx-button" :disabled="store.loading" @click="saveTtl">Apply TTL</button>
-      </div>
-      <span v-if="store.error" class="toolbar-error">{{ store.error }}</span>
+        <button type="button" class="dbx-btn" :disabled="store.loading" @click="saveTtl">TTL</button>
+      </template>
+      <span class="header-spacer" />
+      <button
+        v-if="canEdit"
+        type="button"
+        class="dbx-btn dbx-btn-primary"
+        :disabled="store.loading || !hasUnsavedChanges"
+        @click="saveValue"
+      >
+        Save
+      </button>
+      <button
+        v-if="store.detail"
+        type="button"
+        class="dbx-btn"
+        :disabled="store.loading"
+        @click="deleteKey"
+      >
+        Delete
+      </button>
+      <span v-if="store.error" class="header-error">{{ store.error }}</span>
     </header>
 
-    <section class="redis-body">
-      <aside class="keys-panel dbx-border">
-        <div class="keys-header">
-          <span class="keys-title">Keys</span>
-          <span class="keys-count">{{ store.keys.length }}</span>
-        </div>
+    <div class="redis-split">
+      <aside class="keys-panel">
         <div class="keys-list">
           <button
             v-for="key in store.keys"
@@ -396,406 +547,213 @@ onBeforeUnmount(() => {
           <p v-if="!store.keys.length && !store.loading" class="keys-empty">No keys found</p>
           <p v-if="store.loading && !store.keys.length" class="keys-empty">Loading keys…</p>
         </div>
-        <button
-          v-if="hasMoreKeys"
-          type="button"
-          class="dbx-button load-more"
-          :disabled="store.loading"
-          @click="loadMoreKeys"
-        >
-          Load more
-        </button>
+        <div v-if="hasMoreKeys" class="keys-footer">
+          <button type="button" class="dbx-btn" :disabled="store.loading" @click="loadMoreKeys">
+            Load more
+          </button>
+        </div>
       </aside>
 
       <section class="detail-panel">
-        <div v-if="!store.detail && !store.loading" class="detail-empty">
-          Select a key to inspect its value.
-        </div>
-        <div v-else-if="store.loading && !store.detail" class="detail-empty">Loading key…</div>
-        <template v-else-if="store.detail">
-          <header class="detail-header dbx-border">
-            <div class="detail-meta">
-              <span class="detail-key">{{ store.detail.key }}</span>
-              <span class="type-badge">{{ formatKeyType(store.detail.keyType) }}</span>
-            </div>
-            <div class="detail-actions">
-              <button
-                v-if="canEdit"
-                class="dbx-button primary"
-                :disabled="store.loading || !hasUnsavedChanges"
-                @click="saveValue"
-              >
-                Save
-              </button>
-              <button class="dbx-button danger" :disabled="store.loading" @click="deleteKey">
-                Delete
-              </button>
-            </div>
-          </header>
-
-          <p v-if="showTruncatedWarning" class="truncated-warning">
-            Value too large — display truncated. Saving may overwrite with visible content only.
-          </p>
-
-          <div v-if="store.detail.keyType === 'string'" class="value-panel">
-            <textarea
-              v-model="editStringValue"
-              class="dbx-input value-textarea"
-              :readonly="!canEdit"
-              spellcheck="false"
-            />
-          </div>
-
-          <div v-else-if="store.detail.keyType === 'hash'" class="value-panel">
-            <table class="hash-table">
-              <thead>
-                <tr>
-                  <th>Field</th>
-                  <th>Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(entry, index) in editHashFields" :key="entry.field">
-                  <td class="hash-field">{{ entry.field }}</td>
-                  <td>
-                    <input v-model="editHashFields[index].value" class="dbx-input hash-value-input" />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div v-else-if="store.detail.keyType === 'list'" class="value-panel">
-            <ol class="readonly-list">
-              <li v-for="(entry, index) in asStringList(store.detail.value)" :key="index">
-                {{ entry }}
-              </li>
-            </ol>
-          </div>
-
-          <div v-else-if="store.detail.keyType === 'set'" class="value-panel">
-            <ul class="readonly-list">
-              <li v-for="(entry, index) in asStringList(store.detail.value)" :key="index">
-                {{ entry }}
-              </li>
-            </ul>
-          </div>
-
-          <div v-else-if="store.detail.keyType === 'zset'" class="value-panel">
-            <table class="readonly-table">
-              <thead>
-                <tr>
-                  <th>Member</th>
-                  <th>Score</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="entry in asZsetEntries(store.detail.value)" :key="entry.member">
-                  <td>{{ entry.member }}</td>
-                  <td>{{ entry.score }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div v-else-if="store.detail.keyType === 'stream'" class="value-panel">
-            <table class="readonly-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Fields</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="entry in asStreamEntries(store.detail.value)" :key="entry.id">
-                  <td>{{ entry.id }}</td>
-                  <td>{{ formatStreamFields(entry.fields) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </template>
+        <p v-if="showTruncatedWarning" class="truncated-warning">
+          Value too large — display truncated. Saving may overwrite with visible content only.
+        </p>
+        <div v-if="store.loading && !store.detail" class="detail-state">Loading key…</div>
+        <div v-else-if="!store.detail" class="detail-state">Select a key to inspect its value.</div>
+        <DbxDataGrid
+          v-else-if="usesDataGrid"
+          class="redis-value-grid"
+          :result="gridResult"
+          :loading="store.loading"
+          :error-message="store.error"
+          :editable="gridEditable"
+          edit-mode="immediate"
+          :show-edit-actions="false"
+          table-name=""
+          :primary-key-columns="['field']"
+          context="table"
+          @update-cell="handleGridCellUpdate"
+        />
+        <textarea
+          v-else-if="store.detail.keyType === 'string'"
+          v-model="editStringValue"
+          class="value-textarea"
+          :readonly="!canEdit"
+          spellcheck="false"
+        />
       </section>
-    </section>
-  </main>
+    </div>
+  </div>
 </template>
 
 <style scoped>
 .redis-browser-root {
+  display: flex;
+  flex-direction: column;
   height: 100vh;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  background: var(--background);
+  color: var(--foreground);
 }
 
-.redis-toolbar {
+.redis-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 80%, transparent);
+  flex-shrink: 0;
+  font-size: 12px;
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--atdb-border);
-  padding: 8px;
+  min-height: 36px;
+  height: auto;
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 
-.connection-label {
-  font-weight: 600;
-  font-size: 13px;
+.header-spacer {
+  flex: 1;
 }
 
-.pattern-field {
-  display: flex;
+.pattern-inline {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.field-label {
-  font-size: 12px;
-  opacity: 0.8;
-}
-
-.pattern-input {
-  width: min(240px, 30vw);
-  border-radius: 6px;
-  padding: 6px 8px;
+.pattern-label {
+  color: var(--muted-foreground);
   font-size: 12px;
 }
 
-.ttl-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.ttl-display {
+.pattern-input,
+.ttl-input {
+  height: 20px;
+  min-width: 120px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--foreground);
   font-size: 12px;
-  opacity: 0.85;
+  padding: 0 8px;
+  font-family: var(--font-mono);
 }
 
 .ttl-input {
-  width: 120px;
-  border-radius: 6px;
-  padding: 6px 8px;
+  width: 72px;
+  min-width: 72px;
+}
+
+.header-error {
+  color: var(--destructive);
   font-size: 12px;
 }
 
-.toolbar-error {
-  color: var(--vscode-errorForeground, #f48771);
-  font-size: 12px;
-}
-
-.redis-body {
+.redis-split {
   display: grid;
-  grid-template-columns: minmax(220px, 32%) minmax(0, 1fr);
+  grid-template-columns: minmax(220px, 28%) minmax(0, 1fr);
+  flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .keys-panel {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  border-right: 1px solid var(--atdb-border);
-  min-height: 0;
-}
-
-.keys-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--atdb-border);
-}
-
-.keys-title {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.keys-count {
-  font-size: 11px;
-  opacity: 0.75;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--background);
 }
 
 .keys-list {
-  overflow: auto;
+  flex: 1;
   min-height: 0;
+  overflow: auto;
 }
 
 .key-item {
   display: block;
   width: 100%;
   border: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--atdb-border) 50%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   background: transparent;
-  color: var(--atdb-fg);
+  color: var(--foreground);
   text-align: left;
-  padding: 7px 10px;
+  padding: 6px 10px;
   font-size: 12px;
   cursor: pointer;
-  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
+  font-family: var(--font-mono);
 }
 
 .key-item:hover {
-  background: var(--atdb-list-hover, var(--atdb-row-alt));
+  background: var(--accent);
 }
 
 .key-item.selected {
-  background: var(--vscode-list-activeSelectionBackground, rgba(128, 128, 128, 0.2));
-  color: var(--vscode-list-activeSelectionForeground, var(--atdb-fg));
+  background: var(--vscode-list-activeSelectionBackground, var(--accent));
+  color: var(--vscode-list-activeSelectionForeground, var(--accent-foreground));
 }
 
 .keys-empty {
   margin: 0;
   padding: 12px 10px;
   font-size: 12px;
-  opacity: 0.75;
+  color: var(--muted-foreground);
 }
 
-.load-more {
-  margin: 8px;
+.keys-footer {
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .detail-panel {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
+  background: var(--background);
 }
 
-.detail-empty {
+.detail-state {
   padding: 16px;
   font-size: 12px;
-  opacity: 0.8;
-}
-
-.detail-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--atdb-border);
-}
-
-.detail-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.detail-key {
-  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.type-badge {
-  border: 1px solid var(--atdb-border);
-  border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 11px;
-  text-transform: uppercase;
-}
-
-.detail-actions {
-  display: flex;
-  gap: 8px;
+  color: var(--muted-foreground);
 }
 
 .truncated-warning {
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
   font-size: 12px;
   color: var(--vscode-editorWarning-foreground, #cca700);
   background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 12%, transparent);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
-.value-panel {
-  overflow: auto;
+.redis-value-grid {
+  flex: 1;
   min-height: 0;
-  padding: 10px;
 }
 
 .value-textarea {
-  width: 100%;
-  min-height: calc(100vh - 180px);
-  border-radius: 6px;
-  padding: 10px;
-  resize: vertical;
-  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--secondary);
+  color: var(--foreground);
+  padding: 12px;
+  resize: none;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
   box-sizing: border-box;
-}
-
-.hash-table,
-.readonly-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.hash-table th,
-.hash-table td,
-.readonly-table th,
-.readonly-table td {
-  border: 1px solid var(--atdb-border);
-  padding: 6px 8px;
-  text-align: left;
-  vertical-align: top;
-}
-
-.hash-table th,
-.readonly-table th {
-  background: var(--atdb-header-bg);
-}
-
-.hash-field {
-  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
-  white-space: nowrap;
-}
-
-.hash-value-input {
-  width: 100%;
-  border-radius: 4px;
-  padding: 4px 6px;
-  font-size: 12px;
-  box-sizing: border-box;
-}
-
-.readonly-list {
-  margin: 0;
-  padding-left: 20px;
-  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
-  font-size: 12px;
-}
-
-.readonly-list li + li {
-  margin-top: 4px;
-}
-
-.dbx-button {
-  border: 1px solid var(--atdb-border);
-  border-radius: 6px;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.dbx-button.primary {
-  background: var(--atdb-button-bg);
-  color: var(--atdb-button-fg);
-}
-
-.dbx-button.danger {
-  border-color: var(--vscode-errorForeground, #f48771);
-  color: var(--vscode-errorForeground, #f48771);
-}
-
-.dbx-button:disabled {
-  opacity: 0.65;
-  cursor: default;
+  outline: none;
 }
 </style>

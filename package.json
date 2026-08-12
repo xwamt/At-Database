@@ -2,7 +2,7 @@
   "name": "at-database",
   "displayName": "AT Database",
   "description": "Daily database client for VS Code — PostgreSQL, MySQL, Redis.",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "private": true,
   "scripts": {
     "build": "node esbuild.config.mjs",

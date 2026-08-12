@@ -1,6 +1,8 @@
-import type { DbClient, DbConnectOptions } from './DbClient';
+import type { DbClient, DbConnectOptions, SqlStatement } from './DbClient';
+import { runSqlTransaction } from './sqlTransaction';
 import mysql, { type Connection, type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
 import { ensureSelectLimit } from './queryGuard';
+import { extractMysqlPrimaryKeyColumns } from './primaryKeyColumns';
 import type { QueryResult, TableStructure } from './types';
 
 interface MysqlSession {
@@ -53,6 +55,24 @@ export class MysqlClient implements DbClient {
     try {
       const [result] = await session.connection.execute<ResultSetHeader>(sql, params as any[]);
       return result.affectedRows ?? 0;
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async executeTransaction(
+    options: DbConnectOptions,
+    statements: SqlStatement[]
+  ): Promise<void> {
+    const session = await this.connect(options);
+    try {
+      await runSqlTransaction(async (sql, params) => {
+        if (params && params.length > 0) {
+          await session.connection.execute(sql, params as any[]);
+        } else {
+          await session.connection.query(sql);
+        }
+      }, statements);
     } finally {
       await this.release(session);
     }
@@ -115,6 +135,31 @@ export class MysqlClient implements DbClient {
     }
   }
 
+  async isView(
+    options: DbConnectOptions,
+    database: string,
+    table: string
+  ): Promise<boolean> {
+    const session = await this.connect({
+      ...options,
+      config: { ...options.config, database }
+    });
+    try {
+      const [rows] = await session.connection.query<RowDataPacket[]>(
+        `SELECT table_type
+         FROM information_schema.tables
+         WHERE table_schema = ?
+           AND table_name = ?
+         LIMIT 1`,
+        [database, table]
+      );
+      const tableType = String(rowField(rows[0] ?? ({} as RowDataPacket), 'table_type') ?? '');
+      return tableType.toUpperCase() === 'VIEW';
+    } finally {
+      await this.release(session);
+    }
+  }
+
   async getTableStructure(
     options: DbConnectOptions,
     database: string,
@@ -164,7 +209,10 @@ export class MysqlClient implements DbClient {
               : String(rowField(row, 'column_default'))
         })),
         indexes: this.groupIndexes(indexRows[0]),
-        foreignKeys: this.groupForeignKeys(foreignKeyRows[0])
+        foreignKeys: this.groupForeignKeys(foreignKeyRows[0]),
+        primaryKeyColumns: extractMysqlPrimaryKeyColumns(indexRows[0] ?? [], (row, field) =>
+          rowField(row as RowDataPacket, field)
+        )
       };
     } finally {
       await this.release(session);
@@ -185,7 +233,8 @@ export class MysqlClient implements DbClient {
     return Array.from(grouped.entries()).map(([name, value]) => ({
       name,
       columns: value.columns,
-      unique: value.unique
+      unique: value.unique,
+      primary: name === 'PRIMARY'
     }));
   }
 

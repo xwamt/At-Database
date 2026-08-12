@@ -35,6 +35,7 @@ function createClient(overrides: Record<string, unknown> = {}) {
     type: vi.fn(),
     ttl: vi.fn(),
     get: vi.fn(),
+    getBuffer: vi.fn(),
     hgetall: vi.fn(),
     lrange: vi.fn(),
     smembers: vi.fn(),
@@ -83,20 +84,22 @@ describe('RedisClient', () => {
     const client = createClient({
       type: vi.fn().mockResolvedValue('string'),
       ttl: vi.fn().mockResolvedValue(120),
-      get: vi.fn().mockResolvedValue('hello')
+      getBuffer: vi.fn().mockResolvedValue(Buffer.from('hello'))
     });
     const redisClient = new RedisClient();
 
     const detail = await redisClient.getKey({ config: createConfig() }, 'greeting');
 
     expect(client.type).toHaveBeenCalledWith('greeting');
-    expect(client.get).toHaveBeenCalledWith('greeting');
+    expect(client.getBuffer).toHaveBeenCalledWith('greeting');
     expect(detail).toEqual({
       key: 'greeting',
       type: 'string',
       value: 'hello',
       ttl: 120,
-      truncated: false
+      truncated: false,
+      display: 'text',
+      byteLength: 5
     });
   });
 
@@ -125,14 +128,14 @@ describe('RedisClient', () => {
     const client = createClient({
       type: vi.fn().mockResolvedValue('string'),
       ttl: vi.fn().mockResolvedValue(-1),
-      get: vi.fn().mockResolvedValue(large)
+      getBuffer: vi.fn().mockResolvedValue(Buffer.from(large))
     });
     const redisClient = new RedisClient();
 
     const detail = await redisClient.getKey({ config: createConfig() }, 'large-key');
 
     expect(detail.truncated).toBe(true);
-    expect(Buffer.byteLength(detail.value as string, 'utf8')).toBeLessThanOrEqual(REDIS_VALUE_MAX_BYTES);
+    expect(detail.byteLength).toBe(Buffer.byteLength(large, 'utf8'));
     expect((detail.value as string).length).toBeLessThan(large.length);
   });
 

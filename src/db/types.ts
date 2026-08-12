@@ -22,6 +22,7 @@ export interface TableStructure {
     name: string;
     columns: string[];
     unique: boolean;
+    primary?: boolean;
   }>;
   foreignKeys: Array<{
     name: string;
@@ -29,4 +30,5 @@ export interface TableStructure {
     referencedTable: string;
     referencedColumns: string[];
   }>;
+  primaryKeyColumns: string[];
 }

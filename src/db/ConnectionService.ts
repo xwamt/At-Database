@@ -78,11 +78,16 @@ export class ConnectionService {
 
   async withSql<T>(
     connectionId: string,
-    fn: (driverOptions: DbConnectOptions) => Promise<T>
+    fn: (driverOptions: DbConnectOptions) => Promise<T>,
+    overrides?: { database?: string }
   ): Promise<T> {
     const resolved = await this.getSqlOptions(connectionId);
-    const driverOptions = toDriverOptions(resolved);
-    await this.attachPooledClient(resolved, driverOptions);
+    const config = overrides?.database
+      ? { ...resolved.config, database: overrides.database }
+      : resolved.config;
+    const resolvedWithDb = { ...resolved, config };
+    const driverOptions = toDriverOptions(resolvedWithDb);
+    await this.attachPooledClient(resolvedWithDb, driverOptions);
     return fn(driverOptions);
   }
 

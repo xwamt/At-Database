@@ -27,7 +27,8 @@ const errorMessage = ref('');
 const structure = ref<TableStructure>({
   columns: [],
   indexes: [],
-  foreignKeys: []
+  foreignKeys: [],
+  primaryKeyColumns: []
 });
 
 const tabs: Array<{ key: TabKey; label: string; count: () => number }> = [

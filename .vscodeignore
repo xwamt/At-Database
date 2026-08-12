@@ -1,7 +1,14 @@
 src/**
 test/**
 webview/**
+!webview/theme/**
+**/*.map
+node_modules/@types/**
+node_modules/undici-types/**
+node_modules/**/*.d.ts
 esbuild.config.mjs
 tsconfig.json
 vitest.config.ts
 .package-work/**
+docs/**
+scripts/**

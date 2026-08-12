@@ -112,7 +112,9 @@ export class RedisBrowserPanel {
             keyType: detail.type,
             value: detail.value,
             ttl: detail.ttl,
-            truncated: detail.truncated
+            truncated: detail.truncated,
+            display: detail.display,
+            byteLength: detail.byteLength
           });
           return;
         }
@@ -139,7 +141,9 @@ export class RedisBrowserPanel {
             keyType: detail.type,
             value: detail.value,
             ttl: detail.ttl,
-            truncated: detail.truncated
+            truncated: detail.truncated,
+            display: detail.display,
+            byteLength: detail.byteLength
           });
           return;
         }
@@ -166,7 +170,9 @@ export class RedisBrowserPanel {
             keyType: detail.type,
             value: detail.value,
             ttl: detail.ttl,
-            truncated: detail.truncated
+            truncated: detail.truncated,
+            display: detail.display,
+            byteLength: detail.byteLength
           });
           return;
         }

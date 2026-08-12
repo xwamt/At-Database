@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import type { DbConnectOptions } from './DbClient';
+import { normalizeRedisString } from './redisDisplay';
 import type { ResolvedConnectOptions } from './resolveConnect';
 import type { RedisKeyDetail, RedisScanResult, RedisValueType } from './redisTypes';
 
@@ -121,12 +122,18 @@ export class RedisClient {
     client: Redis,
     key: string,
     type: RedisValueType
-  ): Promise<Pick<RedisKeyDetail, 'type' | 'value' | 'truncated'>> {
+  ): Promise<Pick<RedisKeyDetail, 'type' | 'value' | 'truncated' | 'display' | 'byteLength'>> {
     switch (type) {
       case 'string': {
-        const raw = await client.get(key);
-        const { value, truncated } = truncateString(raw ?? '');
-        return { type, value, truncated };
+        const raw = await client.getBuffer(key);
+        const normalized = normalizeRedisString(raw);
+        return {
+          type,
+          value: normalized.value,
+          truncated: normalized.truncated,
+          display: normalized.display,
+          byteLength: normalized.byteLength
+        };
       }
       case 'hash': {
         const raw = await client.hgetall(key);
@@ -220,12 +227,12 @@ function truncateHash(raw: Record<string, string>): {
   return { value, truncated };
 }
 
-function truncateStringArray(raw: string[]): { value: string[]; truncated: boolean } {
+function truncateStringArray(raw: Array<string | Buffer>): { value: string[]; truncated: boolean } {
   let truncated = false;
   const value = raw.map((item) => {
-    const next = truncateString(item);
+    const next = normalizeRedisString(item);
     truncated ||= next.truncated;
-    return next.value;
+    return next.display === 'base64' ? `[binary ${next.byteLength} bytes]` : next.value;
   });
   return { value, truncated };
 }

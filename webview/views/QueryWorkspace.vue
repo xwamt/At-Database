@@ -5,7 +5,7 @@ import { sql as sqlLanguage } from '@codemirror/lang-sql';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import DataGrid from '../components/DataGrid/DataGrid.vue';
+import DbxDataGrid from '../components/dbx/DbxDataGrid.vue';
 import { useQueryWorkspaceStore, type SchemaContext } from '../stores/queryWorkspace';
 import { formatSqlText } from '../utils/sqlFormat';
 
@@ -394,13 +394,16 @@ function inferTableName(sql: string): string {
     </section>
 
     <section class="workspace-grid">
-      <DataGrid
+      <DbxDataGrid
+        :key="gridResetToken"
         :result="store.result"
         :loading="store.running"
         :error-message="store.errorMessage"
-        :reset-token="gridResetToken"
+        :editable="false"
+        edit-mode="none"
         :table-name="editableTable"
-        :primary-key-column="primaryKeyColumn"
+        :primary-key-columns="primaryKeyColumn ? [primaryKeyColumn] : []"
+        context="results"
         @fetch-page="handleFetchPage"
         @update-cell="handleUpdateCell"
       />

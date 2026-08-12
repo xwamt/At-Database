@@ -19,7 +19,8 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
 
   constructor(
     private readonly manager: ConnectionManager,
-    private readonly connectionService: ConnectionService
+    private readonly connectionService: ConnectionService,
+    private readonly extensionUri: vscode.Uri
   ) {}
 
   refresh(): void {
@@ -34,7 +35,7 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
     if (!element) {
       const connections = await this.manager.listConnections();
       return connections.map((c) => {
-        const item = new ConnectionTreeItem(c);
+        const item = new ConnectionTreeItem(c, this.extensionUri);
         if (this.connectionService.getConnectionStatus(c.id) === 'disconnected') {
           item.setDisconnected();
         }

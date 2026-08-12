@@ -1,17 +1,9 @@
+@import '../theme/ide-variables.css';
+
 html,
 body,
 #app {
-  margin: 0;
-  padding: 0;
   height: 100%;
-  background: var(--atdb-bg);
-  color: var(--atdb-fg);
-  font-family: var(--vscode-font-family, system-ui);
-  font-size: var(--vscode-font-size, 13px);
-}
-
-.dbx-input {
-  border: 1px solid var(--atdb-border);
-  background: var(--atdb-input-bg);
-  color: var(--atdb-input-fg);
+  margin: 0;
+  min-height: 0;
 }

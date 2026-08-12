@@ -2,7 +2,7 @@
   "name": "at-database",
   "displayName": "AT Database",
   "description": "Daily database client for VS Code.",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "publisher": "local",
   "icon": "media/at-database-icon.png",
   "engines": { "vscode": "^1.85.0" },
@@ -24,14 +24,14 @@
       }]
     },
     "commands": [
-      { "command": "dbManager.addConnection", "title": "AT Database: Add Connection", "icon": "$(add)" },
-      { "command": "dbManager.editConnection", "title": "AT Database: Edit Connection" },
-      { "command": "dbManager.deleteConnection", "title": "AT Database: Delete Connection" },
-      { "command": "dbManager.newQuery", "title": "AT Database: New Query" },
-      { "command": "dbManager.refresh", "title": "AT Database: Refresh", "icon": "$(refresh)" },
-      { "command": "dbManager.openTable", "title": "AT Database: Open Table" },
-      { "command": "dbManager.showTableStructure", "title": "AT Database: Show Table Structure" },
-      { "command": "dbManager.openRedis", "title": "AT Database: Open Redis Browser" }
+      { "command": "dbManager.addConnection", "title": "Add Connection", "category": "AT Database", "icon": "$(add)" },
+      { "command": "dbManager.editConnection", "title": "Edit Connection", "category": "AT Database" },
+      { "command": "dbManager.deleteConnection", "title": "Delete Connection", "category": "AT Database" },
+      { "command": "dbManager.newQuery", "title": "New Query", "category": "AT Database" },
+      { "command": "dbManager.refresh", "title": "Refresh", "category": "AT Database", "icon": "$(refresh)" },
+      { "command": "dbManager.openTable", "title": "Open Table", "category": "AT Database" },
+      { "command": "dbManager.showTableStructure", "title": "Show Table Structure", "category": "AT Database" },
+      { "command": "dbManager.openRedis", "title": "Open Redis Browser", "category": "AT Database" }
     ],
     "menus": {
       "view/title": [

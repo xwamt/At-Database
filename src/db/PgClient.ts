@@ -1,5 +1,11 @@
 import { Client } from 'pg';
-import type { DbClient, DbConnectOptions } from './DbClient';
+import type { DbClient, DbConnectOptions, SqlStatement } from './DbClient';
+import {
+  extractPgPrimaryKeyFromIndexRows,
+  mapPrimaryKeyColumnRows,
+  PG_PRIMARY_KEY_COLUMNS_SQL
+} from './primaryKeyColumns';
+import { runSqlTransaction } from './sqlTransaction';
 import { ensureSelectLimit } from './queryGuard';
 import type { QueryResult, TableStructure } from './types';
 
@@ -80,6 +86,21 @@ export class PgClient implements DbClient {
     }
   }
 
+  async executeTransaction(
+    options: PgConnectOptions,
+    statements: SqlStatement[]
+  ): Promise<void> {
+    const session = await this.connect(options);
+    try {
+      await runSqlTransaction(
+        (sql, params) => session.client.query(sql, params ?? []),
+        statements
+      );
+    } finally {
+      await this.release(session);
+    }
+  }
+
   async listColumns(
     options: PgConnectOptions,
     database: string,
@@ -103,6 +124,28 @@ export class PgClient implements DbClient {
     }
   }
 
+  async isView(
+    options: PgConnectOptions,
+    database: string,
+    table: string
+  ): Promise<boolean> {
+    const session = await this.connect({ ...options, config: { ...options.config, database } });
+    try {
+      const result = await session.client.query(
+        `SELECT table_type
+         FROM information_schema.tables
+         WHERE table_schema = 'public'
+           AND table_name = $1
+         LIMIT 1`,
+        [table]
+      );
+      const tableType = String(result.rows[0]?.table_type ?? '');
+      return tableType.toUpperCase() === 'VIEW';
+    } finally {
+      await this.release(session);
+    }
+  }
+
   async getTableStructure(
     options: PgConnectOptions,
     database: string,
@@ -110,7 +153,7 @@ export class PgClient implements DbClient {
   ): Promise<TableStructure> {
     const session = await this.connect({ ...options, config: { ...options.config, database } });
     try {
-      const [columnsResult, indexesResult, foreignKeysResult] = await Promise.all([
+      const [columnsResult, indexesResult, foreignKeysResult, primaryKeyResult] = await Promise.all([
         session.client.query(
           `SELECT column_name, data_type, is_nullable, column_default
            FROM information_schema.columns
@@ -121,6 +164,7 @@ export class PgClient implements DbClient {
         session.client.query(
           `SELECT i.relname AS index_name,
                   ix.indisunique AS is_unique,
+                  ix.indisprimary AS is_primary,
                   array_agg(a.attname ORDER BY ord.n) AS column_names
            FROM pg_class t
            JOIN pg_namespace ns ON ns.oid = t.relnamespace
@@ -129,7 +173,7 @@ export class PgClient implements DbClient {
            JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS ord(attnum, n) ON true
            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ord.attnum
            WHERE ns.nspname = 'public' AND t.relname = $1
-           GROUP BY i.relname, ix.indisunique
+           GROUP BY i.relname, ix.indisunique, ix.indisprimary
            ORDER BY i.relname`,
           [table]
         ),
@@ -151,7 +195,8 @@ export class PgClient implements DbClient {
            GROUP BY tc.constraint_name, ccu.table_name
            ORDER BY tc.constraint_name`,
           [table]
-        )
+        ),
+        session.client.query(PG_PRIMARY_KEY_COLUMNS_SQL, [table, 'public'])
       ]);
 
       return {
@@ -169,7 +214,8 @@ export class PgClient implements DbClient {
           columns: Array.isArray(row.column_names)
             ? row.column_names.map((value: unknown) => String(value))
             : [],
-          unique: Boolean(row.is_unique)
+          unique: Boolean(row.is_unique),
+          primary: Boolean(row.is_primary)
         })),
         foreignKeys: foreignKeysResult.rows.map((row) => ({
           name: String(row.name),
@@ -180,7 +226,18 @@ export class PgClient implements DbClient {
           referencedColumns: Array.isArray(row.referenced_columns)
             ? row.referenced_columns.map((value: unknown) => String(value))
             : []
-        }))
+        })),
+        primaryKeyColumns: (() => {
+          const fromConstraints = mapPrimaryKeyColumnRows(
+            primaryKeyResult.rows as Array<Record<string, unknown>>
+          );
+          if (fromConstraints.length > 0) {
+            return fromConstraints;
+          }
+          return extractPgPrimaryKeyFromIndexRows(
+            indexesResult.rows as unknown as Array<Record<string, unknown>>
+          );
+        })()
       };
     } finally {
       await this.release(session);
