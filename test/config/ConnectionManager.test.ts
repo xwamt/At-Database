@@ -32,7 +32,8 @@ describe('ConnectionManager ssh secrets', () => {
         port: 5432,
         database: 'd',
         username: 'u',
-        ssl: false
+        ssl: false,
+        sslAllowInvalidCert: false
       },
       'db-pass'
     );

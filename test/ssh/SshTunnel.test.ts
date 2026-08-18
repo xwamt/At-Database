@@ -37,6 +37,7 @@ function baseConfig(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig
     database: 'app',
     username: 'dbuser',
     ssl: false,
+    sslAllowInvalidCert: false,
     ...overrides
   };
 }

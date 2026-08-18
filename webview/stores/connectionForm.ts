@@ -21,6 +21,7 @@ export interface ConnectionFormState {
   username: string;
   password: string;
   ssl: boolean;
+  sslAllowInvalidCert: boolean;
   ssh: SshFormState;
   sshPassword: string;
   sshPassphrase: string;
@@ -71,6 +72,7 @@ function createDefaultState(): ConnectionFormState {
     username: 'postgres',
     password: '',
     ssl: false,
+    sslAllowInvalidCert: false,
     ssh: createDefaultSshState(),
     sshPassword: '',
     sshPassphrase: '',
@@ -111,6 +113,7 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
     state.username = String(input?.username ?? driverDefaults.username);
     state.password = String(input?.password ?? '');
     state.ssl = Boolean(input?.ssl);
+    state.sslAllowInvalidCert = Boolean(input?.sslAllowInvalidCert);
     state.ssh = hydrateSsh(input?.ssh);
     state.sshPassword = '';
     state.sshPassphrase = '';
@@ -137,6 +140,7 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
       username: state.username,
       password: state.password,
       ssl: state.ssl,
+      sslAllowInvalidCert: state.sslAllowInvalidCert,
       ssh: { ...state.ssh }
     };
 

@@ -12,6 +12,7 @@
   "connectionForm.username": "Username",
   "connectionForm.password": "Password",
   "connectionForm.ssl": "Use SSL",
+  "connectionForm.sslAllowInvalidCert": "Allow self-signed or invalid certificate",
   "connectionForm.sshTitle": "SSH Tunnel",
   "connectionForm.sshEnable": "Enable SSH tunnel",
   "connectionForm.sshHost": "SSH Host",

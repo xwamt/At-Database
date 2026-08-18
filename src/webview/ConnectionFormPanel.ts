@@ -38,7 +38,8 @@ function parsePayloadToConfig(
     database: String(
       payload.database ?? (driver === 'mysql' ? 'mysql' : driver === 'redis' ? '0' : 'postgres')
     ),
-    ssl: Boolean(payload.ssl)
+    ssl: Boolean(payload.ssl),
+    sslAllowInvalidCert: Boolean(payload.sslAllowInvalidCert)
   };
 
   if (payload.username !== undefined && payload.username !== '') {
@@ -100,6 +101,7 @@ function initialConnectionPayload(existing: ConnectionConfig): Record<string, un
     database: existing.database,
     ...(existing.username !== undefined ? { username: existing.username } : {}),
     ssl: existing.ssl,
+    sslAllowInvalidCert: existing.sslAllowInvalidCert,
     ...(existing.ssh ? { ssh: existing.ssh } : {})
   };
 }

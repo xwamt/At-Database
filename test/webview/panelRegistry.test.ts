@@ -23,7 +23,8 @@ describe('panelRegistry', () => {
       port: 5432,
       database: 'postgres',
       username: 'postgres',
-      ssl: false
+      ssl: false,
+      sslAllowInvalidCert: false
     };
 
     registerQueryPanel(panelId, connection);
@@ -42,7 +43,8 @@ describe('panelRegistry', () => {
       port: 5432,
       database: 'postgres',
       username: 'postgres',
-      ssl: false
+      ssl: false,
+      sslAllowInvalidCert: false
     };
 
     for (const panelId of ids.slice(0, 8)) {
@@ -64,7 +66,8 @@ describe('panelRegistry', () => {
       port: 5432,
       database: 'postgres',
       username: 'postgres',
-      ssl: false
+      ssl: false,
+      sslAllowInvalidCert: false
     };
 
     registerQueryPanel(panelId, connection);

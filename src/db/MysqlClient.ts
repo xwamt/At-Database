@@ -4,6 +4,7 @@ import mysql, { type Connection, type ResultSetHeader, type RowDataPacket } from
 import { ensureSelectLimit } from './queryGuard';
 import { extractMysqlPrimaryKeyColumns } from './primaryKeyColumns';
 import type { QueryResult, TableStructure } from './types';
+import { resolveSslOptions } from './sslOptions';
 
 interface MysqlSession {
   connection: Connection;
@@ -278,7 +279,7 @@ export class MysqlClient implements DbClient {
       database: config.database,
       user: config.username,
       password: password ?? '',
-      ssl: config.ssl ? {} : undefined,
+      ssl: resolveSslOptions(config),
       connectTimeout: timeoutMs
     });
     return { connection, owned: true };

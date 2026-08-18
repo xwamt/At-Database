@@ -21,7 +21,8 @@ function createConfig(): ConnectionConfig {
     port: 3306,
     database: 'app',
     username: 'root',
-    ssl: false
+    ssl: false,
+    sslAllowInvalidCert: false
   };
 }
 

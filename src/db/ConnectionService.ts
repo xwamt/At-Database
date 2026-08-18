@@ -12,6 +12,7 @@ import type { SshTunnelManager } from '../ssh/SshTunnelManager';
 import { createRedis } from './RedisClient';
 import { SchemaCache } from './schemaCache';
 import { createNoopLogger, type Logger } from '../diagnostics/logger';
+import { resolveSslOptions } from './sslOptions';
 
 interface PooledSql {
   pg?: Client;
@@ -137,7 +138,7 @@ export class ConnectionService {
       database: db,
       user: resolved.config.username,
       password: resolved.password ?? '',
-      ssl: resolved.config.ssl ? { rejectUnauthorized: false } : undefined,
+      ssl: resolveSslOptions(resolved.config),
       connectionTimeoutMillis: resolved.timeoutMs ?? 30_000
     });
     await client.connect();
@@ -168,7 +169,7 @@ export class ConnectionService {
       database: db,
       user: resolved.config.username,
       password: resolved.password ?? '',
-      ssl: resolved.config.ssl ? {} : undefined,
+      ssl: resolveSslOptions(resolved.config),
       connectTimeout: resolved.timeoutMs ?? 30_000
     });
 

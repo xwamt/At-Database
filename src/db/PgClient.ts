@@ -8,6 +8,7 @@ import {
 import { runSqlTransaction } from './sqlTransaction';
 import { ensureSelectLimit } from './queryGuard';
 import type { QueryResult, TableStructure } from './types';
+import { resolveSslOptions } from './sslOptions';
 
 export type PgConnectOptions = DbConnectOptions;
 
@@ -260,7 +261,7 @@ export class PgClient implements DbClient {
       database: config.database,
       user: config.username,
       password: password ?? '',
-      ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+      ssl: resolveSslOptions(config),
       connectionTimeoutMillis: timeoutMs
     });
     await client.connect();

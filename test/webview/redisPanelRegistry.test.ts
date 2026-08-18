@@ -22,7 +22,8 @@ describe('redisPanelRegistry', () => {
       host: '127.0.0.1',
       port: 6379,
       database: '0',
-      ssl: false
+      ssl: false,
+      sslAllowInvalidCert: false
     };
 
     registerRedisPanel(panelId, connection);
@@ -40,7 +41,8 @@ describe('redisPanelRegistry', () => {
       host: '127.0.0.1',
       port: 6379,
       database: '0',
-      ssl: false
+      ssl: false,
+      sslAllowInvalidCert: false
     };
 
     for (const panelId of ids.slice(0, 4)) {
@@ -61,7 +63,8 @@ describe('redisPanelRegistry', () => {
       host: '127.0.0.1',
       port: 6379,
       database: '0',
-      ssl: false
+      ssl: false,
+      sslAllowInvalidCert: false
     };
 
     registerRedisPanel(panelId, connection);

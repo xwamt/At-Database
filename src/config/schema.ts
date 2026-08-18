@@ -26,7 +26,8 @@ const baseConnectionFields = {
   label: z.string().min(1),
   host: z.string().min(1),
   port: z.number().int().min(1).max(65535),
-  ssl: z.boolean().default(false)
+  ssl: z.boolean().default(false),
+  sslAllowInvalidCert: z.boolean().default(false)
 };
 
 const sqlConnectionSchema = z.object({

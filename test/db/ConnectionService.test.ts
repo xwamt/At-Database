@@ -24,7 +24,8 @@ function baseConfig(): ConnectionConfig {
     port: 5432,
     database: 'app',
     username: 'dbuser',
-    ssl: false
+    ssl: false,
+    sslAllowInvalidCert: false
   };
 }
 

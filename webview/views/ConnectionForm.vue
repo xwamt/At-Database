@@ -24,6 +24,7 @@ interface InitialConnection {
   database?: string;
   username?: string;
   ssl?: boolean;
+  sslAllowInvalidCert?: boolean;
   ssh?: {
     enabled?: boolean;
     host?: string;
@@ -77,6 +78,7 @@ watch(
     database: store.state.database,
     username: store.state.username,
     ssl: store.state.ssl,
+    sslAllowInvalidCert: store.state.sslAllowInvalidCert,
     ssh: { ...store.state.ssh }
   }),
   (next) => {
@@ -154,6 +156,10 @@ onBeforeUnmount(() => {
         <label class="toggle">
           <input v-model="store.state.ssl" type="checkbox" />
           <span>{{ t('connectionForm.ssl') }}</span>
+        </label>
+        <label v-if="store.state.ssl" class="toggle">
+          <input v-model="store.state.sslAllowInvalidCert" type="checkbox" />
+          <span>{{ t('connectionForm.sslAllowInvalidCert') }}</span>
         </label>
       </div>
 

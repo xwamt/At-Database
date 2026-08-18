@@ -84,4 +84,18 @@ describe('parseConnectionConfig', () => {
       })
     ).toThrow();
   });
+
+  it('defaults sslAllowInvalidCert to false', () => {
+    const config = parseConnectionConfig({
+      id: 'c1',
+      label: 'local',
+      driver: 'postgresql',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      username: 'postgres'
+    });
+
+    expect(config.sslAllowInvalidCert).toBe(false);
+  });
 });
