@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const PANELS = ['src/webview/TableStructurePanel.ts'];
+const PANELS = [
+  'src/webview/TableStructurePanel.ts',
+  'src/webview/TableDataPanel.ts',
+  'src/webview/QueryPanel.ts'
+];
 
 function readSource(relativePath: string): string {
   return readFileSync(resolve(__dirname, '../../', relativePath), 'utf8');

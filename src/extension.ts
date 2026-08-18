@@ -161,7 +161,6 @@ export function activate(context: vscode.ExtensionContext): void {
         queryConnection,
         item.database,
         item.table,
-        connectionManager,
         sqlService,
         createDbClient
       );

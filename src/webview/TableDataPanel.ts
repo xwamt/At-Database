@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { ConnectionService } from '../db/ConnectionService';
-import type { DbClient, SupportedDriver } from '../db/DbClient';
+import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient';
 import { buildGridCommitStatements, type PendingGridChange } from '../db/buildGridCommitStatements';
 import { enrichQueryResult } from '../db/enrichResult';
 import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
 import { buildSelectAllFromTable } from '../db/sqlIdentifiers';
 import { resolveTableSchema } from '../db/driverTableContext';
 import { isBinaryDataType, resolveTableEditability } from '../db/tableMeta';
+import { withTimeout } from '../db/withTimeout';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
@@ -39,7 +39,6 @@ export class TableDataPanel {
     connection: ConnectionConfig,
     database: string,
     table: string,
-    manager: ConnectionManager,
     connectionService: ConnectionService,
     getClient: (driver: SupportedDriver) => DbClient
   ): void {
@@ -52,6 +51,13 @@ export class TableDataPanel {
       primaryKeyColumns: [],
       readOnlyColumns: []
     };
+
+    const runSql = <T>(fn: (options: DbConnectOptions) => Promise<T>): Promise<T> =>
+      withTimeout(
+        connectionService.withSql(connection.id, fn, { database }),
+        30_000,
+        'Query timed out after 30s'
+      );
 
     try {
       registerQueryPanel(panelId, connection);
@@ -96,18 +102,17 @@ export class TableDataPanel {
         return;
       }
 
-      const password = await manager.getPassword(connection.id);
       const client = getClient(connection.driver);
-      const queryConnection = { ...connection, database };
-      const options = { config: queryConnection, password };
 
       if (message.type === 'ready' || message.type === 'reload') {
         try {
           if (columnMeta.length === 0) {
-            columnMeta = await client.listColumns(options, database, table);
+            columnMeta = await runSql((options) => client.listColumns(options, database, table));
           }
-          const structure = await client.getTableStructure(options, database, table);
-          const isView = await client.isView(options, database, table);
+          const structure = await runSql((options) =>
+            client.getTableStructure(options, database, table)
+          );
+          const isView = await runSql((options) => client.isView(options, database, table));
           const editability = resolveTableEditability({ structure, isView });
           tableMeta = {
             editable: editability.editable,
@@ -118,7 +123,7 @@ export class TableDataPanel {
             reason: editability.reason
           };
           const result = enrichQueryResult(
-            await client.executeQuery(options, `${baseSql} LIMIT 50`),
+            await runSql((options) => client.executeQuery(options, `${baseSql} LIMIT 50`)),
             columnMeta
           );
           panel.webview.postMessage({
@@ -145,7 +150,7 @@ export class TableDataPanel {
             columnMeta.map((column) => column.name)
           );
           const result = enrichQueryResult(
-            await client.executeQuery(options, pageSql),
+            await runSql((options) => client.executeQuery(options, pageSql)),
             columnMeta
           );
           panel.webview.postMessage({ type: 'pageResult', panelId, result, tableMeta });
@@ -162,7 +167,7 @@ export class TableDataPanel {
       if (message.type === 'commit') {
         try {
           if (columnMeta.length === 0) {
-            columnMeta = await client.listColumns(options, database, table);
+            columnMeta = await runSql((options) => client.listColumns(options, database, table));
           }
           const statements = buildGridCommitStatements({
             driver: connection.driver,
@@ -170,21 +175,15 @@ export class TableDataPanel {
             changes: parseGridChanges(message.changes),
             allowedColumns: columnMeta.map((column) => column.name)
           });
-          await connectionService.withSql(
-            connection.id,
-            async (driverOptions) => {
-              await client.executeTransaction(driverOptions, statements);
-            },
-            { database }
-          );
+          await runSql((options) => client.executeTransaction(options, statements));
           const result = enrichQueryResult(
-            await client.executeQuery(options, `${baseSql} LIMIT 50`),
+            await runSql((options) => client.executeQuery(options, `${baseSql} LIMIT 50`)),
             columnMeta
           );
           panel.webview.postMessage({ type: 'queryResult', panelId, result, tableMeta });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          void vscode.window.showErrorMessage(`提交失败: ${message}`);
+          void vscode.window.showErrorMessage(`Commit failed: ${message}`);
           panel.webview.postMessage({
             type: 'commitError',
             panelId,
