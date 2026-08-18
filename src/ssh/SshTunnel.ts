@@ -18,9 +18,15 @@ export class SshTunnel {
   private localPort?: number;
   private disposed = false;
   private onDisconnectHandler?: () => void;
+  private endpoint?: { host: string; port: number };
+  private pending?: Promise<{ host: string; port: number }>;
 
   setOnDisconnect(handler: () => void): void {
     this.onDisconnectHandler = handler;
+  }
+
+  isOpen(): boolean {
+    return this.endpoint !== undefined;
   }
 
   async connect(
@@ -30,11 +36,32 @@ export class SshTunnel {
     if (!config.ssh?.enabled) {
       return { host: config.host, port: config.port };
     }
+    if (this.endpoint) {
+      return this.endpoint;
+    }
+    if (!this.pending) {
+      this.pending = this.openTunnel(config, deps).finally(() => {
+        this.pending = undefined;
+      });
+    }
+    return this.pending;
+  }
+
+  private async openTunnel(
+    config: ConnectionConfig,
+    deps: SshTunnelDeps
+  ): Promise<{ host: string; port: number }> {
+    const ssh = config.ssh;
+    if (!ssh?.enabled) {
+      return { host: config.host, port: config.port };
+    }
+
+    this.disposed = false;
 
     const buildConfig = deps.buildConnectConfig ?? buildSshConnectConfig;
     const sshConfig = await buildConfig(
       config.id,
-      config.ssh,
+      ssh,
       deps.secrets,
       deps.hostKeyStore,
       deps.promptTrust
@@ -45,6 +72,7 @@ export class SshTunnel {
     this.client = client;
 
     client.on('close', () => {
+      this.endpoint = undefined;
       if (!this.disposed) {
         this.onDisconnectHandler?.();
       }
@@ -77,7 +105,8 @@ export class SshTunnel {
       throw new Error('Failed to bind local tunnel port');
     }
     this.localPort = address.port;
-    return { host: '127.0.0.1', port: this.localPort };
+    this.endpoint = { host: '127.0.0.1', port: this.localPort };
+    return this.endpoint;
   }
 
   dispose(): void {
@@ -87,6 +116,8 @@ export class SshTunnel {
     this.server = undefined;
     this.client = undefined;
     this.localPort = undefined;
+    this.endpoint = undefined;
+    this.pending = undefined;
     this.onDisconnectHandler = undefined;
   }
 }

@@ -52,6 +52,46 @@ function createDeps() {
   };
 }
 
+function mockReadyClient() {
+  ClientMock.mockImplementation(() => {
+    const client = new EventEmitter() as EventEmitter & {
+      connect: ReturnType<typeof vi.fn>;
+      forwardOut: typeof forwardOutMock;
+      end: ReturnType<typeof vi.fn>;
+    };
+    client.connect = vi.fn(() => {
+      queueMicrotask(() => client.emit('ready'));
+    });
+    client.forwardOut = forwardOutMock;
+    client.end = vi.fn();
+    return client;
+  });
+}
+
+function tunnelConfig(): ConnectionConfig {
+  return baseConfig({
+    ssh: {
+      enabled: true,
+      host: 'jump.example.com',
+      port: 22,
+      username: 'sshuser',
+      auth: 'password'
+    }
+  });
+}
+
+function tunnelDeps() {
+  return {
+    ...createDeps(),
+    buildConnectConfig: vi.fn().mockResolvedValue({
+      host: 'jump.example.com',
+      port: 22,
+      username: 'sshuser',
+      password: 'ssh-pass'
+    })
+  };
+}
+
 describe('SshTunnel', () => {
   beforeEach(() => {
     ClientMock.mockReset();
@@ -198,5 +238,43 @@ describe('SshTunnel', () => {
     tunnel.dispose();
     mockClient.emit('close');
     expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the open tunnel instead of dialing ssh again', async () => {
+    mockReadyClient();
+    const tunnel = new SshTunnel();
+
+    const first = await tunnel.connect(tunnelConfig(), tunnelDeps());
+    const second = await tunnel.connect(tunnelConfig(), tunnelDeps());
+
+    expect(second).toEqual(first);
+    expect(ClientMock).toHaveBeenCalledTimes(1);
+    tunnel.dispose();
+  });
+
+  it('dedupes concurrent connect calls into a single ssh session', async () => {
+    mockReadyClient();
+    const tunnel = new SshTunnel();
+
+    const [first, second] = await Promise.all([
+      tunnel.connect(tunnelConfig(), tunnelDeps()),
+      tunnel.connect(tunnelConfig(), tunnelDeps())
+    ]);
+
+    expect(first).toEqual(second);
+    expect(ClientMock).toHaveBeenCalledTimes(1);
+    tunnel.dispose();
+  });
+
+  it('opens a fresh session after dispose', async () => {
+    mockReadyClient();
+    const tunnel = new SshTunnel();
+
+    await tunnel.connect(tunnelConfig(), tunnelDeps());
+    tunnel.dispose();
+    await tunnel.connect(tunnelConfig(), tunnelDeps());
+
+    expect(ClientMock).toHaveBeenCalledTimes(2);
+    tunnel.dispose();
   });
 });
