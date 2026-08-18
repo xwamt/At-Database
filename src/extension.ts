@@ -13,6 +13,7 @@ import { RedisBrowserPanel } from './webview/RedisBrowserPanel';
 import { TableStructurePanel } from './webview/TableStructurePanel';
 import { TableDataPanel } from './webview/TableDataPanel';
 import { RedisClient } from './db/RedisClient';
+import { createLogger } from './diagnostics/logger';
 
 const redisClient = new RedisClient();
 
@@ -22,6 +23,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
   const hostKeyStore = new HostKeyStore(context.globalState);
   const sshTunnelManager = new SshTunnelManager();
+  const outputChannel = vscode.window.createOutputChannel('AT Database');
+  const logger = createLogger((line) => outputChannel.appendLine(line));
+  context.subscriptions.push(outputChannel);
   let treeProvider: ConnectionsTreeProvider | undefined;
 
   const promptTrust = async (fingerprint: string): Promise<boolean> => {
