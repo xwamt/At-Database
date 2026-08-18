@@ -11,6 +11,7 @@ import type { HostKeyPrompts } from '../ssh/sshConnect';
 import type { SshTunnelManager } from '../ssh/SshTunnelManager';
 import { createRedis } from './RedisClient';
 import { SchemaCache } from './schemaCache';
+import { createNoopLogger, type Logger } from '../diagnostics/logger';
 
 interface PooledSql {
   pg?: Client;
@@ -30,15 +31,19 @@ export class ConnectionService {
     private readonly tunnelManager: SshTunnelManager,
     private readonly hostKeyStore: HostKeyStore,
     private readonly prompts: HostKeyPrompts,
-    private readonly onStatusChange?: () => void
+    private readonly onStatusChange?: () => void,
+    private readonly logger: Logger = createNoopLogger()
   ) {}
 
   getConnectionStatus(connectionId: string): 'ready' | 'disconnected' {
     return this.disconnected.has(connectionId) ? 'disconnected' : 'ready';
   }
 
-  invalidateConnection(connectionId: string): void {
+  async invalidateConnection(connectionId: string): Promise<void> {
     this.schemaCache.invalidateConnection(connectionId);
+    await this.disposePoolForConnection(connectionId);
+    this.tunnelManager.dispose(connectionId);
+    this.disconnected.delete(connectionId);
   }
 
   getCachedSchema<T>(key: string, loader: () => Promise<T>): Promise<T> {
@@ -238,12 +243,13 @@ export class ConnectionService {
     this.reconnecting.add(connectionId);
 
     try {
-      this.disposePoolForConnection(connectionId);
+      await this.disposePoolForConnection(connectionId);
       this.tunnelManager.dispose(connectionId);
       try {
         const config = await this.requireConfig(connectionId);
         await this.resolveEndpoint(config);
-      } catch {
+      } catch (error) {
+        this.logger.warn(`SSH tunnel reconnect failed for ${connectionId}`, error);
         this.markDisconnected(connectionId);
       }
     } finally {
@@ -251,14 +257,25 @@ export class ConnectionService {
     }
   }
 
-  private disposePoolForConnection(connectionId: string): void {
+  private async disposePoolForConnection(connectionId: string): Promise<void> {
     const prefix = `${connectionId}:`;
-    for (const [key, pooled] of this.pool.entries()) {
-      if (key === connectionId || key.startsWith(prefix)) {
-        void pooled.dispose();
-        this.pool.delete(key);
-      }
+    const doomed = [...this.pool.entries()].filter(
+      ([key]) => key === connectionId || key.startsWith(prefix)
+    );
+
+    for (const [key] of doomed) {
+      this.pool.delete(key);
     }
+
+    await Promise.all(
+      doomed.map(async ([key, pooled]) => {
+        try {
+          await pooled.dispose();
+        } catch (error) {
+          this.logger.warn(`Failed to close pooled client ${key}`, error);
+        }
+      })
+    );
   }
 
   private markDisconnected(connectionId: string): void {
@@ -272,11 +289,20 @@ export class ConnectionService {
     }
   }
 
-  disposeAll(): void {
-    for (const pooled of this.pool.values()) {
-      void pooled.dispose();
-    }
+  async disposeAll(): Promise<void> {
+    const pooled = [...this.pool.values()];
     this.pool.clear();
+
+    await Promise.all(
+      pooled.map(async (entry) => {
+        try {
+          await entry.dispose();
+        } catch (error) {
+          this.logger.warn('Failed to close pooled client during shutdown', error);
+        }
+      })
+    );
+
     this.tunnelManager.disposeAll();
   }
 }

@@ -58,7 +58,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sshTunnelManager,
     hostKeyStore,
     prompts,
-    () => treeProvider?.refresh()
+    () => treeProvider?.refresh(),
+    logger
   );
   const sqlService = connectionService;
 
@@ -72,8 +73,8 @@ export function activate(context: vscode.ExtensionContext): void {
         context,
         connectionManager,
         createDbClient,
-        (connectionId) => {
-          connectionService?.invalidateConnection(connectionId);
+        async (connectionId) => {
+          await connectionService?.invalidateConnection(connectionId);
           treeProvider.refresh();
         },
         sshTunnelManager,
@@ -93,8 +94,8 @@ export function activate(context: vscode.ExtensionContext): void {
         context,
         connectionManager,
         createDbClient,
-        (connectionId) => {
-          connectionService?.invalidateConnection(connectionId);
+        async (connectionId) => {
+          await connectionService?.invalidateConnection(connectionId);
           treeProvider.refresh();
         },
         sshTunnelManager,
@@ -111,7 +112,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      connectionService?.invalidateConnection(item.connection.id);
+      await connectionService?.invalidateConnection(item.connection.id);
       await connectionManager.deleteConnection(item.connection.id);
       treeProvider.refresh();
     }),
@@ -228,7 +229,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {
-  connectionService?.disposeAll();
+export function deactivate(): Thenable<void> | undefined {
+  const pending = connectionService?.disposeAll();
   connectionService = undefined;
+  return pending;
 }
