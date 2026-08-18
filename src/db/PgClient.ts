@@ -26,13 +26,17 @@ export class PgClient implements DbClient {
     }
   }
 
-  async executeQuery(options: PgConnectOptions, sql: string): Promise<QueryResult> {
+  async executeQuery(
+    options: PgConnectOptions,
+    sql: string,
+    params: unknown[] = []
+  ): Promise<QueryResult> {
     const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
     const session = await this.connect(options);
     try {
-      const totalCount = await this.tryGetTotalCount(session.client, normalizedSql);
-      const result = await session.client.query(safeSql);
+      const totalCount = await this.tryGetTotalCount(session.client, normalizedSql, params);
+      const result = await session.client.query(safeSql, params);
       const columns = (result.fields ?? []).map((f) => ({
         name: f.name,
         dataType: String(f.dataTypeID)
@@ -269,14 +273,19 @@ export class PgClient implements DbClient {
     }
   }
 
-  private async tryGetTotalCount(client: Client, sql: string): Promise<number | undefined> {
+  private async tryGetTotalCount(
+    client: Client,
+    sql: string,
+    params: unknown[]
+  ): Promise<number | undefined> {
     if (!sql) {
       return undefined;
     }
 
     try {
       const countResult = await client.query(
-        `SELECT COUNT(*)::bigint AS total_count FROM (${sql}) AS atdb_count`
+        `SELECT COUNT(*)::bigint AS total_count FROM (${sql}) AS atdb_count`,
+        params
       );
       return parseTotalCount(countResult.rows?.[0]?.total_count);
     } catch {

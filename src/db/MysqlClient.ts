@@ -20,13 +20,17 @@ export class MysqlClient implements DbClient {
     }
   }
 
-  async executeQuery(options: DbConnectOptions, sql: string): Promise<QueryResult> {
+  async executeQuery(
+    options: DbConnectOptions,
+    sql: string,
+    params: unknown[] = []
+  ): Promise<QueryResult> {
     const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
     const session = await this.connect(options);
     try {
-      const totalCount = await this.tryGetTotalCount(session.connection, normalizedSql);
-      const [rows, fields] = await session.connection.query(safeSql);
+      const totalCount = await this.tryGetTotalCount(session.connection, normalizedSql, params);
+      const [rows, fields] = await session.connection.query(safeSql, params as any[]);
       const normalizedRows = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
       const normalizedFields = Array.isArray(fields)
         ? fields.map((field) => ({
@@ -288,7 +292,8 @@ export class MysqlClient implements DbClient {
 
   private async tryGetTotalCount(
     connection: Connection,
-    sql: string
+    sql: string,
+    params: unknown[]
   ): Promise<number | undefined> {
     if (!sql) {
       return undefined;
@@ -296,7 +301,8 @@ export class MysqlClient implements DbClient {
 
     try {
       const [rows] = await connection.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS total_count FROM (${sql}) AS atdb_count`
+        `SELECT COUNT(*) AS total_count FROM (${sql}) AS atdb_count`,
+        params as any[]
       );
       return parseTotalCount(rows?.[0]?.total_count);
     } catch {

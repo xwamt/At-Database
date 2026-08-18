@@ -160,10 +160,15 @@ export class QueryPanel {
         try {
           const baseSql = lastSqlByPanelId.get(panelId) ?? initialSql ?? 'SELECT 1';
           const allowedColumns = allowedColumnsByPanelId.get(panelId) ?? [];
-          const pageSql = rebuildSql(baseSql, parsePaginationOptions(message), allowedColumns);
+          const page = rebuildSql(
+            connection.driver,
+            baseSql,
+            parsePaginationOptions(message),
+            allowedColumns
+          );
           const result = await withTimeout(
             connectionService.withSql(connection.id, (options) =>
-              client.executeQuery(options, pageSql)
+              client.executeQuery(options, page.sql, page.params)
             ),
             30_000,
             'Query timed out after 30s'

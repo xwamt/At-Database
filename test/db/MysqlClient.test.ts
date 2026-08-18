@@ -46,9 +46,10 @@ describe('MysqlClient', () => {
 
     expect(connection.query).toHaveBeenNthCalledWith(
       1,
-      'SELECT COUNT(*) AS total_count FROM (SELECT * FROM users) AS atdb_count'
+      'SELECT COUNT(*) AS total_count FROM (SELECT * FROM users) AS atdb_count',
+      []
     );
-    expect(connection.query).toHaveBeenNthCalledWith(2, 'SELECT * FROM users LIMIT 1000');
+    expect(connection.query).toHaveBeenNthCalledWith(2, 'SELECT * FROM users LIMIT 1000', []);
     expect(result.columns).toEqual([{ name: 'id', dataType: '3' }]);
     expect(result.rows).toEqual([{ id: 1 }]);
     expect(result.rowCount).toBe(1);

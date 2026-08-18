@@ -1,3 +1,6 @@
+import type { SupportedDriver } from './DbClient';
+import { placeholder, quoteIdentifier } from './sqlIdentifiers';
+
 export interface SqlSortOption {
   column: string;
   dir: 'asc' | 'desc';
@@ -15,13 +18,19 @@ export interface RebuildSqlOptions {
   filter?: SqlFilterOption;
 }
 
+export interface RebuiltSql {
+  sql: string;
+  params: unknown[];
+}
+
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export function rebuildSql(
+  driver: SupportedDriver,
   baseSql: string,
   options: RebuildSqlOptions,
   allowedColumns: string[]
-): string {
+): RebuiltSql {
   const normalizedBaseSql = baseSql.trim().replace(/;+\s*$/g, '');
   if (!normalizedBaseSql) {
     throw new Error('Base SQL is required');
@@ -34,13 +43,15 @@ export function rebuildSql(
   );
 
   const clauses: string[] = [];
+  const params: unknown[] = [];
 
   if (options.filter) {
     const filterColumn = normalizeColumn(options.filter.column, allowed, 'filter');
     const filterValue = String(options.filter.value ?? '').trim();
     if (filterValue) {
+      params.push(`%${filterValue.toLowerCase()}%`);
       clauses.push(
-        `WHERE LOWER(CONCAT('', ${filterColumn})) LIKE LOWER('%${escapeSqlLiteral(filterValue)}%')`
+        `WHERE LOWER(CONCAT('', ${quoteIdentifier(driver, filterColumn)})) LIKE ${placeholder(driver, params.length)}`
       );
     }
   }
@@ -48,7 +59,7 @@ export function rebuildSql(
   if (options.sort) {
     const sortColumn = normalizeColumn(options.sort.column, allowed, 'sort');
     const sortDirection = normalizeSortDirection(options.sort.dir);
-    clauses.push(`ORDER BY ${sortColumn} ${sortDirection}`);
+    clauses.push(`ORDER BY ${quoteIdentifier(driver, sortColumn)} ${sortDirection}`);
   }
 
   if (options.limit !== undefined) {
@@ -59,7 +70,10 @@ export function rebuildSql(
     throw new Error('Offset requires limit');
   }
 
-  return `SELECT * FROM (${normalizedBaseSql}) AS atdb_page ${clauses.join(' ')}`.trim();
+  return {
+    sql: `SELECT * FROM (${normalizedBaseSql}) AS atdb_page ${clauses.join(' ')}`.trim(),
+    params
+  };
 }
 
 function normalizeColumn(column: string, allowed: Set<string>, label: 'sort' | 'filter'): string {
@@ -92,8 +106,4 @@ function normalizeLimit(limit: number): number {
     throw new Error(`Invalid limit: ${String(limit)}`);
   }
   return limit;
-}
-
-function escapeSqlLiteral(value: string): string {
-  return value.replace(/'/g, "''");
 }

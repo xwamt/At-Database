@@ -26,7 +26,7 @@ export interface DbConnectOptions {
 
 export interface DbClient {
   testConnection(options: DbConnectOptions): Promise<void>;
-  executeQuery(options: DbConnectOptions, sql: string): Promise<QueryResult>;
+  executeQuery(options: DbConnectOptions, sql: string, params?: unknown[]): Promise<QueryResult>;
   executeUpdate(options: DbConnectOptions, sql: string, params: unknown[]): Promise<number>;
   executeTransaction(options: DbConnectOptions, statements: SqlStatement[]): Promise<void>;
   listDatabases(options: DbConnectOptions): Promise<string[]>;

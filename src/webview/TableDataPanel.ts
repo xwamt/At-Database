@@ -144,13 +144,14 @@ export class TableDataPanel {
 
       if (message.type === 'fetchPage') {
         try {
-          const pageSql = rebuildSql(
+          const page = rebuildSql(
+            connection.driver,
             baseSql,
             parsePaginationOptions(message),
             columnMeta.map((column) => column.name)
           );
           const result = enrichQueryResult(
-            await runSql((options) => client.executeQuery(options, pageSql)),
+            await runSql((options) => client.executeQuery(options, page.sql, page.params)),
             columnMeta
           );
           panel.webview.postMessage({ type: 'pageResult', panelId, result, tableMeta });
