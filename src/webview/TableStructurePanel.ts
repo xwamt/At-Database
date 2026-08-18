@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { ConnectionManager } from '../config/ConnectionManager';
+import type { ConnectionService } from '../db/ConnectionService';
 import type { ConnectionConfig } from '../config/schema';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { renderWebviewHtml } from './html';
@@ -18,7 +18,7 @@ export class TableStructurePanel {
     connection: ConnectionConfig,
     database: string,
     table: string,
-    manager: ConnectionManager,
+    connectionService: ConnectionService,
     getClient: (driver: SupportedDriver) => DbClient
   ): void {
     if (connection.driver === 'redis') {
@@ -61,12 +61,11 @@ export class TableStructurePanel {
       }
 
       try {
-        const password = await manager.getPassword(connection.id);
         const client = getClient(connection.driver);
-        const structure = await client.getTableStructure(
-          { config: connection, password },
-          database,
-          table
+        const structure = await connectionService.withSql(
+          connection.id,
+          (options) => client.getTableStructure(options, database, table),
+          { database }
         );
         panel.webview.postMessage({
           type: 'structureResult',
