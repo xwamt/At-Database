@@ -8,12 +8,26 @@ export interface SshSecretProvider {
   getSshPassphrase(connectionId: string): Promise<string | undefined>;
 }
 
+export interface HostKeyChangedRequest {
+  host: string;
+  port: number;
+  previousFingerprint?: string;
+  fingerprint: string;
+}
+
+export interface HostKeyPrompts {
+  /** Asked the first time a host key is seen. */
+  promptTrust: (fingerprint: string) => Promise<boolean>;
+  /** Asked when a previously trusted host offers a different key. */
+  promptHostKeyChanged: (request: HostKeyChangedRequest) => Promise<boolean>;
+}
+
 export async function buildSshConnectConfig(
   connectionId: string,
   ssh: SshConfig,
   secrets: SshSecretProvider,
   hostKeyStore: HostKeyStore,
-  promptTrust: (fingerprint: string) => Promise<boolean>
+  prompts: HostKeyPrompts
 ): Promise<ConnectConfig> {
   const base: ConnectConfig = {
     host: ssh.host,
@@ -28,10 +42,21 @@ export async function buildSshConnectConfig(
           return;
         }
         if (status === 'changed') {
-          verify(false);
+          const previous = hostKeyStore.getTrusted(ssh.host, ssh.port);
+          const accepted = await prompts.promptHostKeyChanged({
+            host: ssh.host,
+            port: ssh.port,
+            previousFingerprint: previous?.fingerprint,
+            fingerprint: hashedKey
+          });
+          if (accepted) {
+            await hostKeyStore.forget(ssh.host, ssh.port);
+            await hostKeyStore.trust(ssh.host, ssh.port, hashedKey);
+          }
+          verify(accepted);
           return;
         }
-        const approved = await promptTrust(hashedKey);
+        const approved = await prompts.promptTrust(hashedKey);
         if (approved) await hostKeyStore.trust(ssh.host, ssh.port, hashedKey);
         verify(approved);
       })();

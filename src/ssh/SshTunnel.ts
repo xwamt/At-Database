@@ -1,13 +1,13 @@
 import { createServer, type Server } from 'node:net';
 import { Client } from 'ssh2';
 import type { ConnectionConfig } from '../config/schema';
-import { buildSshConnectConfig, type SshSecretProvider } from './sshConnect';
+import { buildSshConnectConfig, type HostKeyPrompts, type SshSecretProvider } from './sshConnect';
 import type { HostKeyStore } from './HostKeyStore';
 
 export interface SshTunnelDeps {
   secrets: SshSecretProvider;
   hostKeyStore: HostKeyStore;
-  promptTrust: (fingerprint: string) => Promise<boolean>;
+  prompts: HostKeyPrompts;
   buildConnectConfig?: typeof buildSshConnectConfig;
   createClient?: () => Client;
 }
@@ -64,7 +64,7 @@ export class SshTunnel {
       ssh,
       deps.secrets,
       deps.hostKeyStore,
-      deps.promptTrust
+      deps.prompts
     );
 
     const createClient = deps.createClient ?? (() => new Client());

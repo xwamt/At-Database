@@ -14,6 +14,7 @@ import { TableStructurePanel } from './webview/TableStructurePanel';
 import { TableDataPanel } from './webview/TableDataPanel';
 import { RedisClient } from './db/RedisClient';
 import { createLogger } from './diagnostics/logger';
+import type { HostKeyPrompts } from './ssh/sshConnect';
 
 const redisClient = new RedisClient();
 
@@ -28,21 +29,35 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(outputChannel);
   let treeProvider: ConnectionsTreeProvider | undefined;
 
-  const promptTrust = async (fingerprint: string): Promise<boolean> => {
-    const result = await vscode.window.showWarningMessage(
-      `Unknown SSH host key fingerprint: ${fingerprint}. Trust this host?`,
-      { modal: true },
-      'Trust',
-      'Cancel'
-    );
-    return result === 'Trust';
+  const prompts: HostKeyPrompts = {
+    promptTrust: async (fingerprint) => {
+      const result = await vscode.window.showWarningMessage(
+        `Unknown SSH host key fingerprint: ${fingerprint}. Trust this host?`,
+        { modal: true },
+        'Trust',
+        'Cancel'
+      );
+      return result === 'Trust';
+    },
+    promptHostKeyChanged: async ({ host, port, previousFingerprint, fingerprint }) => {
+      const result = await vscode.window.showWarningMessage(
+        `The SSH host key for ${host}:${port} has CHANGED. This can mean a man-in-the-middle attack, or that the server was rebuilt.`,
+        {
+          modal: true,
+          detail: `Previously trusted: ${previousFingerprint ?? 'unknown'}\nOffered now: ${fingerprint}`
+        },
+        'Trust the new key',
+        'Cancel'
+      );
+      return result === 'Trust the new key';
+    }
   };
 
   connectionService = new ConnectionService(
     connectionManager,
     sshTunnelManager,
     hostKeyStore,
-    promptTrust,
+    prompts,
     () => treeProvider?.refresh()
   );
   const sqlService = connectionService;
@@ -63,7 +78,7 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         sshTunnelManager,
         hostKeyStore,
-        promptTrust,
+        prompts,
         sqlService,
         redisClient
       );
@@ -84,7 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         sshTunnelManager,
         hostKeyStore,
-        promptTrust,
+        prompts,
         sqlService,
         redisClient,
         item.connection

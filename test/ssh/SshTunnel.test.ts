@@ -48,7 +48,10 @@ function createDeps() {
       getSshPassphrase: vi.fn().mockResolvedValue(undefined)
     },
     hostKeyStore: new HostKeyStore(new MemoryMemento()),
-    promptTrust: vi.fn().mockResolvedValue(true)
+    prompts: {
+      promptTrust: vi.fn().mockResolvedValue(true),
+      promptHostKeyChanged: vi.fn().mockResolvedValue(false)
+    }
   };
 }
 

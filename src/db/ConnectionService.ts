@@ -7,6 +7,7 @@ import type { DbConnectOptions } from './DbClient';
 import type { ResolvedConnectOptions } from './resolveConnect';
 import { toDriverOptions } from './resolveConnect';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
+import type { HostKeyPrompts } from '../ssh/sshConnect';
 import type { SshTunnelManager } from '../ssh/SshTunnelManager';
 import { createRedis } from './RedisClient';
 import { SchemaCache } from './schemaCache';
@@ -28,7 +29,7 @@ export class ConnectionService {
     private readonly manager: ConnectionManager,
     private readonly tunnelManager: SshTunnelManager,
     private readonly hostKeyStore: HostKeyStore,
-    private readonly promptTrust: (fingerprint: string) => Promise<boolean>,
+    private readonly prompts: HostKeyPrompts,
     private readonly onStatusChange?: () => void
   ) {}
 
@@ -50,7 +51,7 @@ export class ConnectionService {
       {
         secrets: this.manager,
         hostKeyStore: this.hostKeyStore,
-        promptTrust: this.promptTrust
+        prompts: this.prompts
       },
       (connectionId) => {
         void this.handleTunnelDisconnect(connectionId);

@@ -7,6 +7,7 @@ import type { DbClient, SupportedDriver } from '../db/DbClient';
 import type { RedisClient } from '../db/RedisClient';
 import { toDriverOptions } from '../db/resolveConnect';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
+import type { HostKeyPrompts } from '../ssh/sshConnect';
 import type { SshTunnelDeps } from '../ssh/SshTunnel';
 import type { SshTunnelManager } from '../ssh/SshTunnelManager';
 import { renderWebviewHtml } from './html';
@@ -40,22 +41,23 @@ function parsePayloadToConfig(
     ssl: Boolean(payload.ssl)
   };
 
-  if (driver !== 'redis') {
-    input.username = String(payload.username ?? (driver === 'mysql' ? 'root' : 'postgres'));
-  } else if (payload.username !== undefined && String(payload.username).length > 0) {
-    input.username = String(payload.username);
+  if (payload.username !== undefined && payload.username !== '') {
+    input.username = payload.username;
   }
 
-  if (sshEnabled && sshRaw) {
+  if (payload.database !== undefined && payload.database !== '') {
+    input.database = payload.database;
+  }
+
+  if (payload.ssh && typeof payload.ssh === 'object') {
+    const ssh = payload.ssh as Record<string, unknown>;
     input.ssh = {
-      enabled: true,
-      host: String(sshRaw.host ?? ''),
-      port: Number(sshRaw.port ?? 22),
-      username: String(sshRaw.username ?? ''),
-      auth: sshRaw.auth === 'privateKey' ? 'privateKey' : 'password',
-      ...(sshRaw.auth === 'privateKey' && sshRaw.privateKeyPath
-        ? { privateKeyPath: String(sshRaw.privateKeyPath) }
-        : {})
+      enabled: Boolean(ssh.enabled),
+      host: String(ssh.host ?? ''),
+      port: typeof ssh.port === 'number' ? ssh.port : Number(ssh.port || 22),
+      username: String(ssh.username ?? ''),
+      auth: ssh.auth === 'key' ? 'key' : 'password',
+      ...(ssh.privateKeyPath ? { privateKeyPath: String(ssh.privateKeyPath) } : {})
     };
   }
 
@@ -65,7 +67,7 @@ function parsePayloadToConfig(
 function buildTunnelDeps(
   manager: ConnectionManager,
   hostKeyStore: HostKeyStore,
-  promptTrust: (fingerprint: string) => Promise<boolean>,
+  prompts: HostKeyPrompts,
   payload: Record<string, unknown>
 ): SshTunnelDeps {
   return {
@@ -84,7 +86,7 @@ function buildTunnelDeps(
       }
     },
     hostKeyStore,
-    promptTrust
+    prompts
   };
 }
 
@@ -110,7 +112,7 @@ export class ConnectionFormPanel {
     onSaved: (connectionId: string) => void,
     tunnelManager: SshTunnelManager,
     hostKeyStore: HostKeyStore,
-    promptTrust: (fingerprint: string) => Promise<boolean>,
+    prompts: HostKeyPrompts,
     connectionService: ConnectionService,
     redisClient: RedisClient,
     existing?: ConnectionConfig
@@ -152,7 +154,7 @@ export class ConnectionFormPanel {
           try {
             const endpoint = await tunnelManager.ensureTunnel(
               config,
-              buildTunnelDeps(manager, hostKeyStore, promptTrust, payload)
+              buildTunnelDeps(manager, hostKeyStore, prompts, payload)
             );
             const options = toDriverOptions({
               config,
