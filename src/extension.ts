@@ -81,7 +81,9 @@ export function activate(context: vscode.ExtensionContext): void {
         hostKeyStore,
         prompts,
         sqlService,
-        redisClient
+        redisClient,
+        undefined,
+        logger
       );
     }),
     vscode.commands.registerCommand('dbManager.editConnection', (item?: ConnectionTreeItem) => {
@@ -103,7 +105,8 @@ export function activate(context: vscode.ExtensionContext): void {
         prompts,
         sqlService,
         redisClient,
-        item.connection
+        item.connection,
+        logger
       );
     }),
     vscode.commands.registerCommand('dbManager.deleteConnection', async (item?: ConnectionTreeItem) => {

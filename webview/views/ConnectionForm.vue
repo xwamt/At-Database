@@ -66,6 +66,17 @@ const unsubscribeTestResult = props.bridge.on('testResult', (message) => {
   };
 });
 
+const unsubscribeSaveResult = props.bridge.on('saveResult', (message) => {
+  const payload = (message ?? {}) as { ok?: boolean; message?: string };
+  store.state.saving = false;
+  if (!payload.ok && payload.message) {
+    store.state.testResult = {
+      ok: false,
+      message: payload.message
+    };
+  }
+});
+
 const persisted = props.bridge.getState<Partial<typeof store.state>>();
 store.hydrate({ ...persisted, ...props.initial });
 
@@ -101,6 +112,7 @@ function testConnection(): void {
 
 onBeforeUnmount(() => {
   unsubscribeTestResult();
+  unsubscribeSaveResult();
 });
 </script>
 

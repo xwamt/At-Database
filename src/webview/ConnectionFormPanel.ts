@@ -6,6 +6,7 @@ import type { ConnectionService } from '../db/ConnectionService';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
 import type { RedisClient } from '../db/RedisClient';
 import { toDriverOptions } from '../db/resolveConnect';
+import { createNoopLogger, type Logger } from '../diagnostics/logger';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
 import type { HostKeyPrompts } from '../ssh/sshConnect';
 import type { SshTunnelDeps } from '../ssh/SshTunnel';
@@ -18,7 +19,7 @@ type FormMessage =
   | { type: 'submit'; payload: Record<string, unknown> }
   | { type: 'testConnection'; payload: Record<string, unknown> };
 
-function parsePayloadToConfig(
+export function parsePayloadToConfig(
   payload: Record<string, unknown>,
   existingId?: string
 ): ConnectionConfig {
@@ -50,15 +51,14 @@ function parsePayloadToConfig(
     input.database = payload.database;
   }
 
-  if (payload.ssh && typeof payload.ssh === 'object') {
-    const ssh = payload.ssh as Record<string, unknown>;
+  if (sshEnabled && sshRaw) {
     input.ssh = {
-      enabled: Boolean(ssh.enabled),
-      host: String(ssh.host ?? ''),
-      port: typeof ssh.port === 'number' ? ssh.port : Number(ssh.port || 22),
-      username: String(ssh.username ?? ''),
-      auth: ssh.auth === 'key' ? 'key' : 'password',
-      ...(ssh.privateKeyPath ? { privateKeyPath: String(ssh.privateKeyPath) } : {})
+      enabled: true,
+      host: String(sshRaw.host ?? ''),
+      port: typeof sshRaw.port === 'number' ? sshRaw.port : Number(sshRaw.port || 22),
+      username: String(sshRaw.username ?? ''),
+      auth: sshRaw.auth === 'privateKey' ? 'privateKey' : 'password',
+      ...(sshRaw.privateKeyPath ? { privateKeyPath: String(sshRaw.privateKeyPath) } : {})
     };
   }
 
@@ -117,7 +117,8 @@ export class ConnectionFormPanel {
     prompts: HostKeyPrompts,
     connectionService: ConnectionService,
     redisClient: RedisClient,
-    existing?: ConnectionConfig
+    existing?: ConnectionConfig,
+    logger: Logger = createNoopLogger()
   ): void {
     const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
@@ -146,66 +147,89 @@ export class ConnectionFormPanel {
     );
 
     panel.webview.onDidReceiveMessage(async (message: FormMessage) => {
-      if (message.type === 'testConnection' || message.type === 'submit') {
-        const payload = message.payload ?? {};
-        const config = parsePayloadToConfig(payload, existing?.id);
-        const password = payload.password ? String(payload.password) : undefined;
-        const wasSaved = Boolean(existing?.id);
+      if (message.type === 'testConnection') {
+        let config: ConnectionConfig | undefined;
+        let wasSaved = false;
+        try {
+          const payload = message.payload ?? {};
+          config = parsePayloadToConfig(payload, existing?.id);
+          const password = payload.password ? String(payload.password) : undefined;
+          wasSaved = Boolean(existing?.id);
 
-        if (message.type === 'testConnection') {
-          try {
-            const endpoint = await tunnelManager.ensureTunnel(
-              config,
-              buildTunnelDeps(manager, hostKeyStore, prompts, payload)
-            );
-            const options = toDriverOptions({
-              config,
-              password: password ?? (await manager.getPassword(config.id)),
-              resolvedHost: endpoint.host,
-              resolvedPort: endpoint.port
-            });
+          logger.info(`Testing connection [${config.driver}] ${config.host}:${config.port}`);
 
-            if (config.driver === 'redis') {
-              if (wasSaved) {
-                await connectionService.withRedis(config.id, (redisOptions) =>
-                  redisClient.testConnection(redisOptions)
-                );
-              } else {
-                await redisClient.testConnection(options);
-              }
+          const endpoint = await tunnelManager.ensureTunnel(
+            config,
+            buildTunnelDeps(manager, hostKeyStore, prompts, payload)
+          );
+          const options = toDriverOptions({
+            config,
+            password: password ?? (await manager.getPassword(config.id)),
+            resolvedHost: endpoint.host,
+            resolvedPort: endpoint.port
+          });
+
+          if (config.driver === 'redis') {
+            if (wasSaved) {
+              await connectionService.withRedis(config.id, (redisOptions) =>
+                redisClient.testConnection(redisOptions)
+              );
             } else {
-              await getClient(config.driver).testConnection(options);
+              await redisClient.testConnection(options);
             }
-
-            panel.webview.postMessage({
-              type: 'testResult',
-              payload: { ok: true, message: 'Connected' }
-            });
-          } catch (error) {
-            panel.webview.postMessage({
-              type: 'testResult',
-              payload: {
-                ok: false,
-                message: error instanceof Error ? error.message : String(error)
-              }
-            });
-          } finally {
-            if (!wasSaved) {
-              tunnelManager.dispose(config.id);
-            }
+          } else {
+            await getClient(config.driver).testConnection(options);
           }
-          return;
-        }
 
-        await manager.saveConnection(config, password);
-        if (payload.sshPassword) {
-          await manager.saveSshPassword(config.id, String(payload.sshPassword));
+          logger.info(`Test connection successful for [${config.driver}] ${config.host}:${config.port}`);
+          panel.webview.postMessage({
+            type: 'testResult',
+            payload: { ok: true, message: 'Connected' }
+          });
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          logger.error(`Test connection failed: ${errMsg}`);
+          panel.webview.postMessage({
+            type: 'testResult',
+            payload: {
+              ok: false,
+              message: errMsg
+            }
+          });
+        } finally {
+          if (config && !wasSaved) {
+            tunnelManager.dispose(config.id);
+          }
         }
-        if (payload.sshPassphrase) {
-          await manager.saveSshPassphrase(config.id, String(payload.sshPassphrase));
+        return;
+      }
+
+      if (message.type === 'submit') {
+        try {
+          const payload = message.payload ?? {};
+          const config = parsePayloadToConfig(payload, existing?.id);
+          const password = payload.password ? String(payload.password) : undefined;
+
+          logger.info(`Saving connection [${config.driver}] label="${config.label}" id=${config.id}`);
+          await manager.saveConnection(config, password);
+          if (payload.sshPassword) {
+            await manager.saveSshPassword(config.id, String(payload.sshPassword));
+          }
+          if (payload.sshPassphrase) {
+            await manager.saveSshPassphrase(config.id, String(payload.sshPassphrase));
+          }
+          onSaved(config.id);
+          panel.dispose();
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : String(error);
+          logger.error(`Save connection failed: ${errMsg}`);
+          void vscode.window.showErrorMessage(`Save connection failed: ${errMsg}`);
+          panel.webview.postMessage({
+            type: 'saveResult',
+            payload: { ok: false, message: errMsg }
+          });
         }
-        onSaved(config.id);
-        panel.dispose();
+        return;
       }
     });
   }
