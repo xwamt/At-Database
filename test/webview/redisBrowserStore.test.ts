@@ -92,4 +92,30 @@ describe('redisBrowser store', () => {
     expect(store.selectedKey).toBe('');
     expect(store.detail).toBeNull();
   });
+
+  it('manages pubsub subscriptions and incoming messages', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({ panelId: 'panel-pubsub', connectionId: 'c1', connectionLabel: 'Redis' });
+
+    store.addSubscribedChannel('chat');
+    store.addSubscribedPattern('order.*');
+
+    expect(store.subscribedChannels).toEqual(['chat']);
+    expect(store.subscribedPatterns).toEqual(['order.*']);
+
+    store.addPubSubMessage({
+      channel: 'chat',
+      message: 'Hello World',
+      timestamp: 1712345678000
+    });
+
+    expect(store.pubSubMessages).toHaveLength(1);
+    expect(store.pubSubMessages[0].message).toBe('Hello World');
+
+    store.removeSubscribedChannel('chat');
+    expect(store.subscribedChannels).toEqual([]);
+
+    store.clearPubSubMessages();
+    expect(store.pubSubMessages).toEqual([]);
+  });
 });

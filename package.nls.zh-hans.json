@@ -1,0 +1,22 @@
+{
+  "atDatabase.displayName": "AT Database",
+  "atDatabase.displayNameMcp": "AT Database (MCP)",
+  "atDatabase.description": "适用于 VS Code 的日常数据库客户端 — PostgreSQL、MySQL、Redis。",
+  "atDatabase.viewsContainer.title": "AT 数据库",
+  "atDatabase.view.connections.name": "连接",
+  "atDatabase.command.addConnection.title": "新建连接",
+  "atDatabase.command.editConnection.title": "编辑连接",
+  "atDatabase.command.deleteConnection.title": "删除连接",
+  "atDatabase.command.newQuery.title": "新建查询",
+  "atDatabase.command.refresh.title": "刷新",
+  "atDatabase.command.openTable.title": "打开表",
+  "atDatabase.command.showTableStructure.title": "查看表结构",
+  "atDatabase.command.openRedis.title": "打开 Redis 浏览器",
+  "atDatabase.command.showSlowQueries.title": "查看进程与慢查询",
+  "atDatabase.command.exportCsv.title": "导出为 CSV",
+  "atDatabase.command.exportSqlDump.title": "导出 SQL Dump",
+  "atDatabase.command.importCsv.title": "导入 CSV 数据",
+  "atDatabase.command.compareSchema.title": "对比数据库结构 (Schema Diff)",
+  "atDatabase.command.installMcpConfig.title": "安装 AT 系列 MCP 配置",
+  "atDatabase.command.uninstallAtSeriesMcpConfig.title": "卸载 AT 系列 MCP 配置"
+}

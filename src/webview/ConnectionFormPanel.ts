@@ -7,6 +7,7 @@ import type { DbClient, SupportedDriver } from '../db/DbClient';
 import type { RedisClient } from '../db/RedisClient';
 import { toDriverOptions } from '../db/resolveConnect';
 import { createNoopLogger, type Logger } from '../diagnostics/logger';
+import { getAllWebviewStrings, t } from '../i18n/t';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
 import type { HostKeyPrompts } from '../ssh/sshConnect';
 import type { SshTunnelDeps } from '../ssh/SshTunnel';
@@ -58,11 +59,35 @@ export function parsePayloadToConfig(
       port: typeof sshRaw.port === 'number' ? sshRaw.port : Number(sshRaw.port || 22),
       username: String(sshRaw.username ?? ''),
       auth: sshRaw.auth === 'privateKey' ? 'privateKey' : 'password',
-      ...(sshRaw.privateKeyPath ? { privateKeyPath: String(sshRaw.privateKeyPath) } : {})
+      privateKeyPath: sshRaw.privateKeyPath ? String(sshRaw.privateKeyPath) : undefined
     };
   }
 
   return parseConnectionConfig(input);
+}
+
+function initialConnectionPayload(connection: ConnectionConfig): Record<string, unknown> {
+  return {
+    id: connection.id,
+    label: connection.label,
+    driver: connection.driver,
+    host: connection.host,
+    port: connection.port,
+    database: connection.database,
+    username: connection.username,
+    ssl: connection.ssl,
+    sslAllowInvalidCert: connection.sslAllowInvalidCert,
+    ssh: connection.ssh
+      ? {
+          enabled: connection.ssh.enabled,
+          host: connection.ssh.host,
+          port: connection.ssh.port,
+          username: connection.ssh.username,
+          auth: connection.ssh.auth,
+          privateKeyPath: connection.ssh.privateKeyPath
+        }
+      : undefined
+  };
 }
 
 function buildTunnelDeps(
@@ -73,36 +98,21 @@ function buildTunnelDeps(
 ): SshTunnelDeps {
   return {
     secrets: {
-      getSshPassword: async (id) => {
-        if (payload.sshPassword) {
+      getSshPassword: async (connectionId: string) => {
+        if (payload.sshPassword !== undefined && payload.sshPassword !== '') {
           return String(payload.sshPassword);
         }
-        return manager.getSshPassword(id);
+        return manager.getSshPassword(connectionId);
       },
-      getSshPassphrase: async (id) => {
-        if (payload.sshPassphrase) {
+      getSshPassphrase: async (connectionId: string) => {
+        if (payload.sshPassphrase !== undefined && payload.sshPassphrase !== '') {
           return String(payload.sshPassphrase);
         }
-        return manager.getSshPassphrase(id);
+        return manager.getSshPassphrase(connectionId);
       }
     },
     hostKeyStore,
     prompts
-  };
-}
-
-function initialConnectionPayload(existing: ConnectionConfig): Record<string, unknown> {
-  return {
-    id: existing.id,
-    label: existing.label,
-    driver: existing.driver,
-    host: existing.host,
-    port: existing.port,
-    database: existing.database,
-    ...(existing.username !== undefined ? { username: existing.username } : {}),
-    ssl: existing.ssl,
-    sslAllowInvalidCert: existing.sslAllowInvalidCert,
-    ...(existing.ssh ? { ssh: existing.ssh } : {})
   };
 }
 
@@ -123,7 +133,7 @@ export class ConnectionFormPanel {
     const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
       'dbConnectionForm',
-      existing ? `Edit: ${existing.label}` : 'Add Connection',
+      existing ? t('Edit: {label}', { label: existing.label }) : t('Add Connection'),
       vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [context.extensionUri] }
     );
@@ -142,7 +152,8 @@ export class ConnectionFormPanel {
           ? `data-initial-connection="${encodeURIComponent(
               JSON.stringify(initialConnectionPayload(existing))
             )}"`
-          : ''
+          : '',
+        strings: getAllWebviewStrings()
       }
     );
 
@@ -184,7 +195,7 @@ export class ConnectionFormPanel {
           logger.info(`Test connection successful for [${config.driver}] ${config.host}:${config.port}`);
           panel.webview.postMessage({
             type: 'testResult',
-            payload: { ok: true, message: 'Connected' }
+            payload: { ok: true, message: t('Connected') }
           });
         } catch (error) {
           const errMsg = error instanceof Error ? error.message : String(error);
@@ -223,7 +234,7 @@ export class ConnectionFormPanel {
         } catch (error) {
           const errMsg = error instanceof Error ? error.message : String(error);
           logger.error(`Save connection failed: ${errMsg}`);
-          void vscode.window.showErrorMessage(`Save connection failed: ${errMsg}`);
+          void vscode.window.showErrorMessage(t('Save connection failed: {error}', { error: errMsg }));
           panel.webview.postMessage({
             type: 'saveResult',
             payload: { ok: false, message: errMsg }

@@ -10,6 +10,7 @@ export interface SshTunnelDeps {
   prompts: HostKeyPrompts;
   buildConnectConfig?: typeof buildSshConnectConfig;
   createClient?: () => Client;
+  createServer?: typeof createServer;
 }
 
 export class SshTunnel {
@@ -84,7 +85,8 @@ export class SshTunnel {
       client.connect(sshConfig);
     });
 
-    const server = createServer((socket) => {
+    const buildServer = deps.createServer ?? createServer;
+    const server = buildServer((socket) => {
       client.forwardOut('127.0.0.1', 0, config.host, config.port, (err, stream) => {
         if (err) {
           socket.destroy();

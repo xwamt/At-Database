@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, X } from '@lucide/vue';
 import { computed, nextTick, onMounted, ref } from 'vue';
+import { t } from '../../i18n';
 
 const props = defineProps<{
   modelValue: string;
@@ -19,7 +20,7 @@ const inputRef = ref<HTMLInputElement | null>(null);
 
 const matchLabel = computed(() => {
   if (props.matchCount === 0) {
-    return '无结果';
+    return t('gridFind.noResults');
   }
   return `${props.matchIndex + 1}/${props.matchCount}`;
 });
@@ -58,7 +59,7 @@ onMounted(() => {
       class="dbx-find-input"
       type="text"
       :value="modelValue"
-      placeholder="查找"
+      :placeholder="t('gridFind.placeholder')"
       spellcheck="false"
       @input="onInput"
       @keydown="onKeydown"
@@ -73,7 +74,7 @@ onMounted(() => {
       type="button"
       class="dbx-find-btn"
       :disabled="!canNavigate"
-      title="上一个 (Shift+Enter)"
+      :title="t('gridFind.prev')"
       @click="emit('prev')"
     >
       <ChevronUp :size="14" />
@@ -82,7 +83,7 @@ onMounted(() => {
       type="button"
       class="dbx-find-btn"
       :disabled="!canNavigate"
-      title="下一个 (Enter)"
+      :title="t('gridFind.next')"
       @click="emit('next')"
     >
       <ChevronDown :size="14" />
@@ -90,7 +91,7 @@ onMounted(() => {
     <button
       type="button"
       class="dbx-find-btn"
-      title="关闭 (Esc)"
+      :title="t('gridFind.close')"
       @click="emit('close')"
     >
       <X :size="14" />

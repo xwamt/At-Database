@@ -1,19 +1,40 @@
+/// <reference path="./buildFlags.d.ts" />
+
 import * as vscode from 'vscode';
 import { ConnectionManager } from './config/ConnectionManager';
+import type { ConnectionConfig } from './config/schema';
 import { ConnectionService } from './db/ConnectionService';
 import { createDbClient } from './db/DbClient';
 import { HostKeyStore } from './ssh/HostKeyStore';
 import { SshTunnelManager } from './ssh/SshTunnelManager';
 import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
-import { ConnectionTreeItem, RedisKeyTreeItem, TableTreeItem } from './tree/TreeItems';
+import {
+  ConnectionTreeItem,
+  DatabaseTreeItem,
+  RedisKeyTreeItem,
+  RedisKeysFolder,
+  TableTreeItem
+} from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
 import { broadcastTheme } from './webview/panelTracker';
 import { QueryPanel } from './webview/QueryPanel';
 import { RedisBrowserPanel } from './webview/RedisBrowserPanel';
 import { TableStructurePanel } from './webview/TableStructurePanel';
 import { TableDataPanel } from './webview/TableDataPanel';
+import { SlowQueryPanel } from './webview/SlowQueryPanel';
+import { SlowQueryService } from './db/diagnostics/SlowQueryService';
+import { SchemaDiffPanel } from './webview/SchemaDiffPanel';
+import { SchemaDiffService } from './db/diff/SchemaDiffService';
+import { DataExportService } from './db/export/DataExportService';
+import { DataImportService } from './db/import/DataImportService';
 import { RedisClient } from './db/RedisClient';
 import { createLogger } from './diagnostics/logger';
+import { quoteIdentifier } from './db/sqlIdentifiers';
+import { detectHostApp } from '@at-series/mcp-hub';
+import { BridgeServer } from './mcp/BridgeServer';
+import { syncPackagedHub } from './mcp/hubSync';
+import { ensureAtSeriesConfigForCurrentIde, uninstallAtSeriesConfigForCurrentIde } from './mcp/McpConfigInstaller';
+import { t } from './i18n/t';
 import type { HostKeyPrompts } from './ssh/sshConnect';
 
 const redisClient = new RedisClient();
@@ -32,24 +53,30 @@ export function activate(context: vscode.ExtensionContext): void {
   const prompts: HostKeyPrompts = {
     promptTrust: async (fingerprint) => {
       const result = await vscode.window.showWarningMessage(
-        `Unknown SSH host key fingerprint: ${fingerprint}. Trust this host?`,
+        t('Unknown SSH host key fingerprint: {fingerprint}. Trust this host?', { fingerprint }),
         { modal: true },
-        'Trust',
-        'Cancel'
+        t('Trust'),
+        t('Cancel')
       );
-      return result === 'Trust';
+      return result === t('Trust');
     },
     promptHostKeyChanged: async ({ host, port, previousFingerprint, fingerprint }) => {
       const result = await vscode.window.showWarningMessage(
-        `The SSH host key for ${host}:${port} has CHANGED. This can mean a man-in-the-middle attack, or that the server was rebuilt.`,
+        t(
+          'The SSH host key for {host}:{port} has CHANGED. This can mean a man-in-the-middle attack, or that the server was rebuilt.',
+          { host, port }
+        ),
         {
           modal: true,
-          detail: `Previously trusted: ${previousFingerprint ?? 'unknown'}\nOffered now: ${fingerprint}`
+          detail: t('Previously trusted: {previousFingerprint}\nOffered now: {fingerprint}', {
+            previousFingerprint: previousFingerprint ?? 'unknown',
+            fingerprint
+          })
         },
-        'Trust the new key',
-        'Cancel'
+        t('Trust the new key'),
+        t('Cancel')
       );
-      return result === 'Trust the new key';
+      return result === t('Trust the new key');
     }
   };
 
@@ -62,6 +89,10 @@ export function activate(context: vscode.ExtensionContext): void {
     logger
   );
   const sqlService = connectionService;
+  const slowQueryService = new SlowQueryService(connectionService, createDbClient);
+  const diffService = new SchemaDiffService(connectionService, createDbClient);
+  const exportService = new DataExportService(connectionService, createDbClient);
+  const importService = new DataImportService(connectionService, createDbClient);
 
   treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService, context.extensionUri);
 
@@ -88,7 +119,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('dbManager.editConnection', (item?: ConnectionTreeItem) => {
       if (!item?.connection) {
-        void vscode.window.showErrorMessage('Please run this command from a connection item.');
+        void vscode.window.showErrorMessage(t('Please run this command from a connection item.'));
         return;
       }
 
@@ -111,7 +142,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('dbManager.deleteConnection', async (item?: ConnectionTreeItem) => {
       if (!item?.connection) {
-        void vscode.window.showErrorMessage('Please run this command from a connection item.');
+        void vscode.window.showErrorMessage(t('Please run this command from a connection item.'));
         return;
       }
 
@@ -119,42 +150,69 @@ export function activate(context: vscode.ExtensionContext): void {
       await connectionManager.deleteConnection(item.connection.id);
       treeProvider.refresh();
     }),
-    vscode.commands.registerCommand('dbManager.newQuery', async () => {
-      const connections = await connectionManager.listConnections();
-      const sqlConnections = connections.filter(
-        (connection) => connection.driver === 'postgresql' || connection.driver === 'mysql'
-      );
-      if (sqlConnections.length === 0) {
-        void vscode.window.showErrorMessage(
-          'No SQL connection found. Add a PostgreSQL or MySQL connection first.'
+    vscode.commands.registerCommand(
+      'dbManager.newQuery',
+      async (item?: ConnectionTreeItem | DatabaseTreeItem) => {
+        if (item instanceof ConnectionTreeItem) {
+          if (item.connection.driver === 'redis') {
+            void vscode.window.showErrorMessage(
+              t('This command is only available for SQL connections.')
+            );
+            return;
+          }
+          QueryPanel.open(context, item.connection, sqlService, createDbClient);
+          return;
+        }
+
+        if (item instanceof DatabaseTreeItem) {
+          const connection = await connectionManager.getConnection(item.connectionId);
+          if (connection) {
+            QueryPanel.open(
+              context,
+              { ...connection, database: item.database },
+              sqlService,
+              createDbClient
+            );
+            return;
+          }
+        }
+
+        const connections = await connectionManager.listConnections();
+        const sqlConnections = connections.filter(
+          (connection) => connection.driver === 'postgresql' || connection.driver === 'mysql'
         );
-        return;
+        if (sqlConnections.length === 0) {
+          void vscode.window.showErrorMessage(
+            t('No SQL connection found. Add a PostgreSQL or MySQL connection first.')
+          );
+          return;
+        }
+
+        const picked = await vscode.window.showQuickPick(
+          sqlConnections.map((connection) => ({
+            label: connection.label,
+            description: `${connection.host}:${connection.port}/${connection.database}`,
+            connection
+          })),
+          { placeHolder: t('Select a connection') }
+        );
+
+        if (!picked) {
+          return;
+        }
+
+        QueryPanel.open(context, picked.connection, sqlService, createDbClient);
       }
-
-      const picked = await vscode.window.showQuickPick(
-        sqlConnections.map((connection) => ({
-          label: connection.label,
-          description: `${connection.host}:${connection.port}/${connection.database}`,
-          connection
-        })),
-        { placeHolder: 'Select a connection' }
-      );
-
-      if (!picked) {
-        return;
-      }
-
-      QueryPanel.open(context, picked.connection, sqlService, createDbClient);
-    }),
+    ),
     vscode.commands.registerCommand('dbManager.openTable', async (item?: TableTreeItem) => {
       if (!item) {
-        void vscode.window.showErrorMessage('Please run this command from a table item.');
+        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
         return;
       }
 
       const connection = await connectionManager.getConnection(item.connectionId);
       if (!connection) {
-        void vscode.window.showErrorMessage('Connection not found.');
+        void vscode.window.showErrorMessage(t('Connection not found.'));
         return;
       }
 
@@ -170,13 +228,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('dbManager.showTableStructure', async (item?: TableTreeItem) => {
       if (!item) {
-        void vscode.window.showErrorMessage('Please run this command from a table item.');
+        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
         return;
       }
 
       const connection = await connectionManager.getConnection(item.connectionId);
       if (!connection) {
-        void vscode.window.showErrorMessage('Connection not found.');
+        void vscode.window.showErrorMessage(t('Connection not found.'));
         return;
       }
 
@@ -191,33 +249,198 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
     vscode.commands.registerCommand(
+      'dbManager.showSlowQueries',
+      async (item?: ConnectionTreeItem | DatabaseTreeItem) => {
+        let connection: ConnectionConfig | undefined;
+        if (item instanceof ConnectionTreeItem) {
+          connection = item.connection;
+        } else if (item instanceof DatabaseTreeItem) {
+          const loaded = await connectionManager.getConnection(item.connectionId);
+          if (loaded) {
+            connection = { ...loaded, database: item.database };
+          }
+        }
+
+        if (!connection) {
+          void vscode.window.showErrorMessage(t('Please run this command from a connection item.'));
+          return;
+        }
+
+        if (connection.driver === 'redis') {
+          void vscode.window.showErrorMessage(t('This command is only available for SQL connections.'));
+          return;
+        }
+
+        SlowQueryPanel.open(context, connection, slowQueryService);
+      }
+    ),
+    vscode.commands.registerCommand(
+      'dbManager.compareSchema',
+      async (item?: ConnectionTreeItem | DatabaseTreeItem) => {
+        let connection: ConnectionConfig | undefined;
+        if (item instanceof ConnectionTreeItem) {
+          connection = item.connection;
+        } else if (item instanceof DatabaseTreeItem) {
+          const loaded = await connectionManager.getConnection(item.connectionId);
+          if (loaded) {
+            connection = { ...loaded, database: item.database };
+          }
+        }
+
+        if (!connection) {
+          void vscode.window.showErrorMessage(t('Please run this command from a connection item.'));
+          return;
+        }
+        if (connection.driver === 'redis') {
+          void vscode.window.showErrorMessage(t('This command is only available for SQL connections.'));
+          return;
+        }
+
+        const allConnections = await connectionManager.listConnections();
+        const targetDriver = connection.driver;
+        const sqlConnections = allConnections.filter((c) => c.driver === targetDriver);
+
+        const picked = await vscode.window.showQuickPick(
+          sqlConnections.map((c) => ({
+            label: c.label,
+            description: `${c.host}:${c.port}/${c.database}`,
+            connection: c
+          })),
+          { placeHolder: t('Select target database to compare with') }
+        );
+
+        if (!picked) {
+          return;
+        }
+
+        SchemaDiffPanel.open(
+          context,
+          connection,
+          picked.connection,
+          connection.database,
+          picked.connection.database,
+          diffService
+        );
+      }
+    ),
+    vscode.commands.registerCommand('dbManager.exportCsv', async (item?: TableTreeItem) => {
+      if (!item) {
+        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
+        return;
+      }
+      const connection = await connectionManager.getConnection(item.connectionId);
+      if (!connection) {
+        void vscode.window.showErrorMessage(t('Connection not found.'));
+        return;
+      }
+      const csv = await exportService.exportTableToCsv(
+        connection.id,
+        connection.driver as 'postgresql' | 'mysql',
+        item.database,
+        item.table
+      );
+      const saveUri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(`${item.table}.csv`),
+        filters: { 'CSV Files': ['csv'] }
+      });
+      if (saveUri) {
+        await vscode.workspace.fs.writeFile(saveUri, Buffer.from(csv, 'utf8'));
+        void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
+      }
+    }),
+    vscode.commands.registerCommand('dbManager.exportSqlDump', async (item?: TableTreeItem) => {
+      if (!item) {
+        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
+        return;
+      }
+      const connection = await connectionManager.getConnection(item.connectionId);
+      if (!connection) {
+        void vscode.window.showErrorMessage(t('Connection not found.'));
+        return;
+      }
+      const sqlDump = await exportService.exportTableToSqlDump(
+        connection.id,
+        connection.driver as 'postgresql' | 'mysql',
+        item.database,
+        item.table
+      );
+      const saveUri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(`${item.table}_dump.sql`),
+        filters: { 'SQL Files': ['sql'] }
+      });
+      if (saveUri) {
+        await vscode.workspace.fs.writeFile(saveUri, Buffer.from(sqlDump, 'utf8'));
+        void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
+      }
+    }),
+    vscode.commands.registerCommand('dbManager.importCsv', async (item?: TableTreeItem) => {
+      if (!item) {
+        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
+        return;
+      }
+      const connection = await connectionManager.getConnection(item.connectionId);
+      if (!connection) {
+        void vscode.window.showErrorMessage(t('Connection not found.'));
+        return;
+      }
+      const fileUris = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        openLabel: t('Select CSV file to import'),
+        filters: { 'CSV Files': ['csv'] }
+      });
+      if (!fileUris || fileUris.length === 0) {
+        return;
+      }
+      const fileBytes = await vscode.workspace.fs.readFile(fileUris[0]!);
+      const csvText = Buffer.from(fileBytes).toString('utf8');
+      const importResult = await importService.importCsv(
+        connection.id,
+        connection.driver as 'postgresql' | 'mysql',
+        item.database,
+        item.table,
+        csvText
+      );
+      if (importResult.errors.length === 0) {
+        void vscode.window.showInformationMessage(
+          t('Import completed: {count} rows imported.', { count: String(importResult.importedRows) })
+        );
+      } else {
+        void vscode.window.showWarningMessage(
+          t('Import completed with errors: {count} rows imported, {errCount} failed.', {
+            count: String(importResult.importedRows),
+            errCount: String(importResult.errors.length)
+          })
+        );
+      }
+    }),
+    vscode.commands.registerCommand(
       'dbManager.openRedis',
-      async (item?: ConnectionTreeItem | RedisKeyTreeItem) => {
+      async (item?: ConnectionTreeItem | RedisKeyTreeItem | RedisKeysFolder) => {
         const connectionId =
           item instanceof ConnectionTreeItem
             ? item.connection.id
-            : item instanceof RedisKeyTreeItem
+            : item instanceof RedisKeyTreeItem || item instanceof RedisKeysFolder
               ? item.connectionId
               : undefined;
 
         if (!connectionId) {
-          void vscode.window.showErrorMessage('Please run this command from a Redis connection or key.');
+          void vscode.window.showErrorMessage(t('Please run this command from a Redis connection or key.'));
           return;
         }
 
         const connection = await connectionManager.getConnection(connectionId);
         if (!connection) {
-          void vscode.window.showErrorMessage('Connection not found.');
+          void vscode.window.showErrorMessage(t('Connection not found.'));
           return;
         }
 
         if (connection.driver !== 'redis') {
-          void vscode.window.showErrorMessage('This command is only available for Redis connections.');
+          void vscode.window.showErrorMessage(t('This command is only available for Redis connections.'));
           return;
         }
 
         if (!connectionService) {
-          void vscode.window.showErrorMessage('Connection service is not available.');
+          void vscode.window.showErrorMessage(t('Connection service is not available.'));
           return;
         }
 
@@ -229,6 +452,76 @@ export function activate(context: vscode.ExtensionContext): void {
       treeProvider.refresh();
     })
   );
+
+  if (MCP_ENABLED) {
+    const bridgeServer = new BridgeServer({
+      services: {
+        connectionManager,
+        connectionService,
+        createDbClient,
+        redisClient,
+        slowQueryService,
+        schemaDiffService: diffService
+      },
+      hostApp: detectHostApp(vscode.env),
+      pluginVersion: String(context.extension?.packageJSON?.version ?? '0.0.0')
+    });
+
+    void bridgeServer.start().catch((err) => {
+      logger.error(`Failed to start MCP Bridge: ${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    void syncPackagedHub(context).catch((err) => {
+      logger.error(`Failed to sync Hub bundle: ${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    void ensureAtSeriesConfigForCurrentIde({
+      appName: vscode.env.appName,
+      appRoot: vscode.env.appRoot,
+      uriScheme: vscode.env.uriScheme
+    }).catch(() => {});
+
+    context.subscriptions.push({
+      dispose: () => {
+        void bridgeServer.stop();
+      }
+    });
+
+    context.subscriptions.push(
+      vscode.commands.registerCommand('dbManager.installMcpConfig', async () => {
+        try {
+          await ensureAtSeriesConfigForCurrentIde({
+            appName: vscode.env.appName,
+            appRoot: vscode.env.appRoot,
+            uriScheme: vscode.env.uriScheme
+          });
+          void vscode.window.showInformationMessage(t('AT Series MCP configuration installed.'));
+        } catch (err) {
+          void vscode.window.showErrorMessage(
+            t('Failed to install MCP configuration: {error}', {
+              error: err instanceof Error ? err.message : String(err)
+            })
+          );
+        }
+      }),
+      vscode.commands.registerCommand('dbManager.uninstallAtSeriesMcpConfig', async () => {
+        try {
+          await uninstallAtSeriesConfigForCurrentIde({
+            appName: vscode.env.appName,
+            appRoot: vscode.env.appRoot,
+            uriScheme: vscode.env.uriScheme
+          });
+          void vscode.window.showInformationMessage(t('AT Series MCP configuration removed.'));
+        } catch (err) {
+          void vscode.window.showErrorMessage(
+            t('Failed to remove MCP configuration: {error}', {
+              error: err instanceof Error ? err.message : String(err)
+            })
+          );
+        }
+      })
+    );
+  }
 }
 
 export function deactivate(): Thenable<void> | undefined {

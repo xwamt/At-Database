@@ -11,6 +11,7 @@ export interface WebviewHtmlOptions {
   panelId?: string;
   bodyAttributes?: string;
   bodyExtra?: string;
+  strings?: Record<string, string>;
 }
 
 export function renderWebviewHtml(
@@ -25,6 +26,9 @@ export function renderWebviewHtml(
   const panelIdAttr = options.panelId ? ` data-panel-id="${escapeAttr(options.panelId)}"` : '';
   const bodyAttributes = options.bodyAttributes ?? '';
   const bodyExtra = options.bodyExtra ?? '';
+  const stringsScript = options.strings
+    ? `<script nonce="${nonce}">window.__AT_DB_STRINGS__ = ${JSON.stringify(options.strings).replace(/</g, '\\u003c')};</script>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -37,6 +41,7 @@ export function renderWebviewHtml(
 <body${panelIdAttr}${bodyAttributes ? ` ${bodyAttributes}` : ''}>
   <div id="app"></div>
   ${bodyExtra}
+  ${stringsScript}
   <script nonce="${nonce}" src="${webview.asWebviewUri(asset.script)}"></script>
 </body>
 </html>`;

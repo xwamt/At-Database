@@ -1,10 +1,27 @@
+export interface RedisStreamEntry {
+  id: string;
+  fields: Record<string, string>;
+}
+
+export interface RedisStreamTrimOptions {
+  maxlen?: number;
+  approximate?: boolean;
+}
+
+export interface RedisPubSubMessage {
+  channel: string;
+  pattern?: string;
+  message: string;
+  timestamp: number;
+}
+
 export type RedisValue =
   | { type: 'string'; value: string }
   | { type: 'hash'; value: Record<string, string> }
   | { type: 'list'; value: string[] }
   | { type: 'set'; value: string[] }
   | { type: 'zset'; value: Array<{ member: string; score: number }> }
-  | { type: 'stream'; value: Array<{ id: string; fields: Record<string, string> }> };
+  | { type: 'stream'; value: RedisStreamEntry[] };
 
 export type RedisValueType = RedisValue['type'];
 

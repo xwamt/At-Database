@@ -279,7 +279,7 @@ export class PgClient implements DbClient {
     sql: string,
     params: unknown[]
   ): Promise<number | undefined> {
-    if (!sql) {
+    if (!sql || /\bLIMIT\s+\d+/i.test(sql) || /\bOFFSET\s+\d+/i.test(sql)) {
       return undefined;
     }
 

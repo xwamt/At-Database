@@ -1,15 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const variant = process.argv[2];
-if (variant !== 'base') {
-  throw new Error('Usage: node scripts/package-variant.mjs base');
+if (!['base', 'mcp'].includes(variant)) {
+  throw new Error('Usage: node scripts/package-variant.mjs base|mcp');
 }
 
 const root = process.cwd();
 const stage = join(root, '.package-work', variant);
-const manifestName = 'package.base.json';
+const manifestName = variant === 'base' ? 'package.base.json' : 'package.mcp.json';
 const manifest = JSON.parse(await readFile(join(root, manifestName), 'utf8'));
 const rootManifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const RUNTIME_DEPENDENCIES = ['pg', 'mysql2', 'ioredis', 'ssh2'];
@@ -30,14 +30,20 @@ function createPackagedManifest(sourceManifest) {
 const PRUNE_DEPENDENCY_DIRS = new Set([
   'test',
   'tests',
+  '__tests__',
   'example',
   'examples',
+  'typings',
   '.github',
+  '.vscode',
+  '.idea',
   'doc',
   'docs',
   'coverage',
   'benchmark',
-  'benchmarks'
+  'benchmarks',
+  '@types',
+  'undici-types'
 ]);
 
 async function prunePackagedTree(directory, options = {}) {
@@ -58,13 +64,14 @@ async function prunePackagedTree(directory, options = {}) {
         if (!entry.isFile()) {
           return false;
         }
-        if (maps && entry.name.endsWith('.map')) {
+        const lower = entry.name.toLowerCase();
+        if (maps && (lower.endsWith('.map') || lower.endsWith('.js.map'))) {
           return true;
         }
-        if (declarations && entry.name.endsWith('.d.ts')) {
+        if (declarations && (lower.endsWith('.d.ts') || lower.endsWith('.d.ts.map') || lower.endsWith('.tsbuildinfo') || lower.endsWith('.flow'))) {
           return true;
         }
-        if (markdown && entry.name.toLowerCase().endsWith('.md')) {
+        if (markdown && (lower.endsWith('.md') || lower.endsWith('.markdown') || lower.startsWith('changelog') || lower.startsWith('history') || lower.startsWith('readme') || lower.startsWith('authors') || lower.endsWith('.txt') || lower.endsWith('.yml') || lower.endsWith('.yaml') || lower.startsWith('.eslint') || lower.startsWith('.prettier') || lower === '.editorconfig')) {
           return true;
         }
         return false;
@@ -74,8 +81,17 @@ async function prunePackagedTree(directory, options = {}) {
 }
 
 async function prunePackagedDependencies(directory) {
+  // Strip peerDependencies from mysql2 package.json to prevent npm list from failing on dev type peers
+  const mysql2PkgPath = join(directory, 'mysql2', 'package.json');
+  try {
+    const pkg = JSON.parse(await readFile(mysql2PkgPath, 'utf8'));
+    delete pkg.peerDependencies;
+    await writeFile(mysql2PkgPath, JSON.stringify(pkg, null, 2), 'utf8');
+  } catch {}
+
   await prunePackagedTree(directory, {
     maps: true,
+    declarations: true,
     markdown: true,
     dependencyDirs: true
   });
@@ -85,18 +101,34 @@ await rm(stage, { recursive: true, force: true });
 await mkdir(stage, { recursive: true });
 await cp(join(root, 'dist'), join(stage, 'dist'), { recursive: true });
 await prunePackagedTree(join(stage, 'dist'), { maps: true });
+
+if (variant === 'mcp') {
+  await access(join(stage, 'dist', 'hub.js'));
+  await access(join(stage, 'dist', 'hub-version.json'));
+} else {
+  await rm(join(stage, 'dist', 'hub.js'), { force: true });
+  await rm(join(stage, 'dist', 'hub-version.json'), { force: true });
+}
+
 await cp(join(root, 'media'), join(stage, 'media'), { recursive: true });
 await mkdir(join(stage, 'webview', 'theme'), { recursive: true });
 await cp(join(root, 'webview', 'theme'), join(stage, 'webview', 'theme'), { recursive: true });
+await cp(join(root, 'l10n'), join(stage, 'l10n'), { recursive: true }).catch(() => {});
+await cp(join(root, 'package.nls.json'), join(stage, 'package.nls.json')).catch(() => {});
+for (const locale of ['zh-cn', 'zh-hans', 'zh']) {
+  await cp(join(root, 'package.nls.zh-cn.json'), join(stage, `package.nls.${locale}.json`)).catch(() => {});
+  await cp(join(root, 'l10n', 'bundle.l10n.zh-cn.json'), join(stage, 'l10n', `bundle.l10n.${locale}.json`)).catch(() => {});
+}
 await cp(join(root, '.vscodeignore'), join(stage, '.vscodeignore'));
 await writeFile(join(stage, 'package.json'), `${JSON.stringify(createPackagedManifest(manifest), null, 2)}\n`, 'utf8');
-await writeFile(join(stage, 'README.md'), '# AT Database\n', 'utf8');
+await cp(join(root, 'README.md'), join(stage, 'README.md'));
+await cp(join(root, 'LICENSE'), join(stage, 'LICENSE')).catch(() => {});
 
 const install = spawnSync(
   process.platform === 'win32' ? 'cmd' : 'npm',
   process.platform === 'win32'
-    ? ['/c', 'npm', 'install', '--omit=dev', '--omit=optional', '--package-lock=false', '--ignore-scripts']
-    : ['install', '--omit=dev', '--omit=optional', '--package-lock=false', '--ignore-scripts'],
+    ? ['/c', 'npm', 'install', '--omit=dev', '--omit=optional', '--package-lock=false', '--ignore-scripts', '--prefer-offline', '--no-audit']
+    : ['install', '--omit=dev', '--omit=optional', '--package-lock=false', '--ignore-scripts', '--prefer-offline', '--no-audit'],
   { cwd: stage, stdio: 'inherit' }
 );
 if (install.status !== 0) {
@@ -112,23 +144,16 @@ try {
   }
 }
 
+const vsceBin = join(root, 'node_modules', '@vscode', 'vsce', 'vsce');
 const result = spawnSync(
-  process.platform === 'win32' ? 'cmd' : 'npx',
-  process.platform === 'win32'
-    ? [
-        '/c',
-        'npx',
-        '@vscode/vsce',
-        'package',
-        '--allow-missing-repository',
-        '--no-rewrite-relative-links'
-      ]
-    : [
-        '@vscode/vsce',
-        'package',
-        '--allow-missing-repository',
-        '--no-rewrite-relative-links'
-      ],
+  process.execPath,
+  [
+    vsceBin,
+    'package',
+    '--skip-license',
+    '--allow-missing-repository',
+    '--no-rewrite-relative-links'
+  ],
   { cwd: stage, stdio: 'inherit' }
 );
 if (result.status !== 0) {

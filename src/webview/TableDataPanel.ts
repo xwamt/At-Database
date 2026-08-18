@@ -5,7 +5,7 @@ import type { ConnectionService } from '../db/ConnectionService';
 import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient';
 import { buildGridCommitStatements, type PendingGridChange } from '../db/buildGridCommitStatements';
 import { enrichQueryResult } from '../db/enrichResult';
-import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
+import { parseTotalCount, rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
 import { buildSelectAllFromTable } from '../db/sqlIdentifiers';
 import { resolveTableSchema } from '../db/driverTableContext';
 import { isBinaryDataType, resolveTableEditability } from '../db/tableMeta';
@@ -15,6 +15,8 @@ import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
 import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
 import { themeBodyClass } from './theme';
+import { getAllWebviewStrings, t } from '../i18n/t';
+import { analyzeSqlSafety } from '../safety/destructiveSql';
 
 interface TableDataMessage {
   type?: string;
@@ -23,7 +25,12 @@ interface TableDataMessage {
   limit?: unknown;
   sort?: unknown;
   filter?: unknown;
+  customWhere?: unknown;
+  customOrderBy?: unknown;
   changes?: unknown;
+  sql?: unknown;
+  requestId?: unknown;
+  approved?: unknown;
 }
 
 interface TableMetaPayload {
@@ -45,6 +52,7 @@ export class TableDataPanel {
     const panelId = randomUUID();
     const baseSql = buildSelectAllFromTable(connection.driver, table);
     const schema = resolveTableSchema(connection.driver, database);
+    const pendingConfirms = new Map<string, { sql: string }>();
     let columnMeta: Array<{ name: string; dataType: string }> = [];
     let tableMeta: TableMetaPayload = {
       editable: false,
@@ -56,7 +64,7 @@ export class TableDataPanel {
       withTimeout(
         connectionService.withSql(connection.id, fn, { database }),
         30_000,
-        'Query timed out after 30s'
+        t('Query timed out after 30s')
       );
 
     try {
@@ -64,7 +72,7 @@ export class TableDataPanel {
     } catch (error) {
       if (error instanceof Error && error.message === 'MAX_PANELS') {
         void vscode.window.showWarningMessage(
-          'AT Database supports up to 8 query panels. Close an existing tab and try again.'
+          t('AT Database supports up to 8 query panels. Close an existing tab and try again.')
         );
         return;
       }
@@ -93,7 +101,8 @@ export class TableDataPanel {
       },
       {
         panelId,
-        bodyAttributes: `class="${themeClass}" data-table-name="${escapeAttr(table)}" data-database="${escapeAttr(database)}" data-schema="${escapeAttr(schema)}" data-driver="${escapeAttr(connection.driver)}" data-connection-label="${escapeAttr(connection.label)}"`
+        bodyAttributes: `class="${themeClass}" data-table-name="${escapeAttr(table)}" data-database="${escapeAttr(database)}" data-schema="${escapeAttr(schema)}" data-driver="${escapeAttr(connection.driver)}" data-connection-label="${escapeAttr(connection.label)}"`,
+        strings: getAllWebviewStrings()
       }
     );
 
@@ -122,8 +131,23 @@ export class TableDataPanel {
               .map((column) => column.name),
             reason: editability.reason
           };
+          const page = rebuildSql(
+            connection.driver,
+            baseSql,
+            { limit: 50, offset: 0 },
+            columnMeta.map((column) => column.name)
+          );
+          const [dataResult, countResult] = await Promise.all([
+            runSql((options) => client.executeQuery(options, page.sql, page.params)),
+            runSql((options) => client.executeQuery(options, page.countSql, page.countParams)).catch(() => null)
+          ]);
+          const totalCount = parseTotalCount(
+            countResult?.rows?.[0]?.total_count ??
+            countResult?.rows?.[0]?.TOTAL_COUNT ??
+            (countResult?.rows?.[0] ? Object.values(countResult.rows[0])[0] : undefined)
+          );
           const result = enrichQueryResult(
-            await runSql((options) => client.executeQuery(options, `${baseSql} LIMIT 50`)),
+            { ...dataResult, totalCount: totalCount ?? dataResult.totalCount },
             columnMeta
           );
           panel.webview.postMessage({
@@ -142,6 +166,26 @@ export class TableDataPanel {
         return;
       }
 
+      if (message.type === 'getTableStructure') {
+        try {
+          const structure = await runSql((options) =>
+            client.getTableStructure(options, database, table)
+          );
+          panel.webview.postMessage({
+            type: 'structureResult',
+            panelId,
+            structure
+          });
+        } catch (error) {
+          panel.webview.postMessage({
+            type: 'structureError',
+            panelId,
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
+        return;
+      }
+
       if (message.type === 'fetchPage') {
         try {
           const page = rebuildSql(
@@ -150,11 +194,90 @@ export class TableDataPanel {
             parsePaginationOptions(message),
             columnMeta.map((column) => column.name)
           );
+          const [dataResult, countResult] = await Promise.all([
+            runSql((options) => client.executeQuery(options, page.sql, page.params)),
+            runSql((options) => client.executeQuery(options, page.countSql, page.countParams)).catch(() => null)
+          ]);
+          const totalCount = parseTotalCount(
+            countResult?.rows?.[0]?.total_count ??
+            countResult?.rows?.[0]?.TOTAL_COUNT ??
+            (countResult?.rows?.[0] ? Object.values(countResult.rows[0])[0] : undefined)
+          );
           const result = enrichQueryResult(
-            await runSql((options) => client.executeQuery(options, page.sql, page.params)),
+            { ...dataResult, totalCount: totalCount ?? dataResult.totalCount },
             columnMeta
           );
           panel.webview.postMessage({ type: 'pageResult', panelId, result, tableMeta });
+        } catch (error) {
+          panel.webview.postMessage({
+            type: 'queryError',
+            panelId,
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
+        return;
+      }
+
+      if (message.type === 'confirmDestructive') {
+        const requestId = String(message.requestId ?? '');
+        const approved = message.approved === true;
+        const pending = pendingConfirms.get(requestId);
+        if (!pending) return;
+
+        pendingConfirms.delete(requestId);
+        if (!approved) {
+          panel.webview.postMessage({
+            type: 'queryError',
+            panelId,
+            message: t('Destructive SQL execution cancelled.')
+          });
+          return;
+        }
+
+        try {
+          const result = await runSql((options) => client.executeQuery(options, pending.sql));
+          panel.webview.postMessage({
+            type: 'customSqlResult',
+            panelId,
+            result,
+            isCustom: true
+          });
+        } catch (error) {
+          panel.webview.postMessage({
+            type: 'queryError',
+            panelId,
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
+        return;
+      }
+
+      if (message.type === 'executeSql') {
+        const sql = String(message.sql ?? '').trim();
+        if (!sql) return;
+
+        const safety = analyzeSqlSafety(sql);
+        if (safety.dangerous) {
+          const requestId = randomUUID();
+          pendingConfirms.set(requestId, { sql });
+          panel.webview.postMessage({
+            type: 'requestConfirm',
+            panelId,
+            requestId,
+            sql,
+            reason: safety.reason
+          });
+          return;
+        }
+
+        try {
+          const result = await runSql((options) => client.executeQuery(options, sql));
+          panel.webview.postMessage({
+            type: 'customSqlResult',
+            panelId,
+            result,
+            isCustom: true
+          });
         } catch (error) {
           panel.webview.postMessage({
             type: 'queryError',
@@ -184,7 +307,7 @@ export class TableDataPanel {
           panel.webview.postMessage({ type: 'queryResult', panelId, result, tableMeta });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          void vscode.window.showErrorMessage(`Commit failed: ${message}`);
+          void vscode.window.showErrorMessage(t('Save connection failed: {error}', { error: message }));
           panel.webview.postMessage({
             type: 'commitError',
             panelId,
@@ -218,7 +341,9 @@ function parsePaginationOptions(message: TableDataMessage): RebuildSqlOptions {
     offset: Number(message.offset ?? 0),
     limit: Number(message.limit ?? 50),
     sort: parseSort(message.sort),
-    filter: parseFilter(message.filter)
+    filter: parseFilter(message.filter),
+    customWhere: typeof message.customWhere === 'string' ? message.customWhere : undefined,
+    customOrderBy: typeof message.customOrderBy === 'string' ? message.customOrderBy : undefined
   };
 }
 

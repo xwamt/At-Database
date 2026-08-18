@@ -54,9 +54,9 @@ export interface DrawCanvasDataGridOptions {
   rowCellsUseSelectionVisual: (rowId: number) => boolean;
   cellIsSelected: (rowIndex: number, visibleColIdx: number) => boolean;
   cellCanHover: (row: CanvasDataGridRow, actualColIdx: number) => boolean;
-  infiniteScrollEnabled: boolean;
-  pageSize: number;
-  currentPage: number;
+  infiniteScrollEnabled?: boolean;
+  pageSize?: number;
+  currentPage?: number;
 }
 
 type NumericCanvasContext = CanvasRenderingContext2D & {
@@ -226,9 +226,6 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions) {
     rowCellsUseSelectionVisual,
     cellIsSelected,
     cellCanHover,
-    infiniteScrollEnabled,
-    pageSize,
-    currentPage,
   } = options;
   const dpr = Math.max(1, options.pixelRatio ?? window.devicePixelRatio ?? 1);
   const pixelWidth = Math.max(1, Math.ceil(width * dpr));
@@ -295,11 +292,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions) {
     ctx.font = item.status === "new" || item.status === "edited" ? semiboldFont : normalFont;
     ctx.textAlign = "center";
     const textY = alignCanvasPixel(y + rowTextOffsetY, dpr);
-    if (infiniteScrollEnabled) {
-      ctx.fillText(String(item.displayIndex + 1), rowNumberTextX, textY);
-    } else {
-      ctx.fillText(String(item.displayIndex + 1 + pageSize * (currentPage - 1)), rowNumberTextX, textY);
-    }
+    ctx.fillText(String(item.displayIndex), rowNumberTextX, textY);
     ctx.font = normalFont;
 
     ctx.strokeStyle = theme.border;

@@ -145,6 +145,20 @@ describe('SshTunnel', () => {
       return client;
     });
 
+    let connectionHandler: ((socket: any) => void) | undefined;
+    const mockServer = Object.assign(new EventEmitter(), {
+      listen: (_port: number, _host: string, cb: () => void) => {
+        queueMicrotask(cb);
+        return mockServer;
+      },
+      address: () => ({ port: 54321 }),
+      close: vi.fn((cb?: () => void) => cb?.())
+    });
+    const createServerMock = vi.fn((handler: (socket: any) => void) => {
+      connectionHandler = handler;
+      return mockServer as any;
+    });
+
     const tunnel = new SshTunnel();
     const config = baseConfig({
       ssh: {
@@ -158,6 +172,7 @@ describe('SshTunnel', () => {
 
     const endpoint = await tunnel.connect(config, {
       ...createDeps(),
+      createServer: createServerMock as any,
       buildConnectConfig: vi.fn().mockResolvedValue({
         host: 'jump.example.com',
         port: 22,
@@ -167,32 +182,22 @@ describe('SshTunnel', () => {
     });
 
     expect(endpoint.host).toBe('127.0.0.1');
-    expect(endpoint.port).toBeGreaterThan(0);
+    expect(endpoint.port).toBe(54321);
     expect(ClientMock).toHaveBeenCalledTimes(1);
+    expect(createServerMock).toHaveBeenCalledTimes(1);
 
-    await new Promise<void>((resolve, reject) => {
-      const socket = netConnect(endpoint.port, endpoint.host, () => {
-        setTimeout(() => {
-          try {
-            expect(forwardOutMock).toHaveBeenCalledWith(
-              '127.0.0.1',
-              0,
-              'db.example.com',
-              5432,
-              expect.any(Function)
-            );
-            socket.destroy();
-            tunnel.dispose();
-            resolve();
-          } catch (error) {
-            socket.destroy();
-            tunnel.dispose();
-            reject(error);
-          }
-        }, 50);
-      });
-      socket.on('error', reject);
-    });
+    const mockSocket = new PassThrough() as any;
+    mockSocket.destroy = vi.fn();
+    connectionHandler?.(mockSocket);
+
+    expect(forwardOutMock).toHaveBeenCalledWith(
+      '127.0.0.1',
+      0,
+      'db.example.com',
+      5432,
+      expect.any(Function)
+    );
+    tunnel.dispose();
   });
 
   it('invokes onDisconnect when ssh client closes unexpectedly', async () => {

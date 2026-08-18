@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
+import { t } from '../i18n/t';
 import { driverIconUri } from './driverIcons';
 
 export class ConnectionTreeItem extends vscode.TreeItem {
@@ -23,8 +24,8 @@ export class ConnectionTreeItem extends vscode.TreeItem {
   }
 
   setDisconnected(): void {
-    this.description = 'disconnected';
-    this.tooltip = 'SSH tunnel disconnected';
+    this.description = t('disconnected');
+    this.tooltip = t('SSH tunnel disconnected');
     this.iconPath = new vscode.ThemeIcon('debug-disconnect');
   }
 
@@ -59,7 +60,7 @@ export class TableTreeItem extends vscode.TreeItem {
     this.iconPath = new vscode.ThemeIcon('table');
     this.command = {
       command: 'dbManager.openTable',
-      title: 'Open Table',
+      title: t('Open Table'),
       arguments: [this]
     };
   }
@@ -70,7 +71,7 @@ export class RedisKeysFolder extends vscode.TreeItem {
     public readonly connectionId: string,
     public readonly pattern = '*'
   ) {
-    super('Keys (*)', vscode.TreeItemCollapsibleState.Collapsed);
+    super(t('Keys ({pattern})', { pattern }), vscode.TreeItemCollapsibleState.Collapsed);
     this.contextValue = 'redisKeys';
     this.id = `redis-keys:${connectionId}`;
     this.iconPath = new vscode.ThemeIcon('folder');
@@ -100,7 +101,7 @@ export class RedisKeyTreeItem extends vscode.TreeItem {
     this.iconPath = new vscode.ThemeIcon('key');
     this.command = {
       command: 'dbManager.openRedis',
-      title: 'Open Redis Browser',
+      title: t('Open Redis Browser'),
       arguments: [this]
     };
   }

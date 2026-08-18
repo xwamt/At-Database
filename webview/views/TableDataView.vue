@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { onMounted, computed, ref } from 'vue';
+import { Terminal, Filter, AlertTriangle } from '@lucide/vue';
 import '../theme/ide-variables.css';
 import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.vue';
+import SqlConsole from '../components/dbx/SqlConsole.vue';
+import ColumnFilterPopover from '../components/dbx/ColumnFilterPopover.vue';
+import TablePropertyDrawer from '../components/dbx/TablePropertyDrawer.vue';
 import type { PendingGridChange } from '../lib/dbx/gridEditState';
+import type { TableStructure } from '../../src/db/types';
+import { t } from '../i18n';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
@@ -28,6 +34,19 @@ const result = ref<DbxGridResult | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
 const toastMessage = ref('');
+const showSqlConsole = ref(false);
+const sqlText = ref(`SELECT * FROM ${props.tableName} LIMIT 50`);
+const sqlLoading = ref(false);
+const columnFilterOpen = ref(false);
+const visibleColumns = ref<string[]>([]);
+const tableDrawerOpen = ref(false);
+const structureData = ref<TableStructure | null>(null);
+const structureLoading = ref(false);
+const confirmRequest = ref<{ requestId: string; sql: string; reason?: string } | null>(null);
+const currentWhere = ref('');
+const currentOrderBy = ref('');
+const isCustomQuery = ref(false);
+
 const tableMeta = ref<{
   editable: boolean;
   primaryKeyColumns: string[];
@@ -67,8 +86,18 @@ function dismissToast(): void {
   toastMessage.value = '';
 }
 
+function updateBaseSql(): void {
+  const wherePart = currentWhere.value.trim() ? ` WHERE ${currentWhere.value.trim().replace(/^WHERE\s+/i, '')}` : '';
+  const orderPart = currentOrderBy.value.trim() ? ` ORDER BY ${currentOrderBy.value.trim().replace(/^ORDER\s+BY\s+/i, '')}` : '';
+  sqlText.value = `SELECT * FROM ${props.tableName}${wherePart}${orderPart} LIMIT 50`;
+}
+
 function handleReload(): void {
-  props.vscode.postMessage({ type: 'reload', panelId: props.panelId });
+  isCustomQuery.value = false;
+  props.vscode.postMessage({
+    type: 'reload',
+    panelId: props.panelId
+  });
 }
 
 function handleFetchPage(payload: {
@@ -76,6 +105,8 @@ function handleFetchPage(payload: {
   limit: number;
   sort?: { column: string; dir: 'asc' | 'desc' };
   filter?: { column: string; value: string };
+  customWhere?: string;
+  customOrderBy?: string;
 }): void {
   props.vscode.postMessage({ type: 'fetchPage', panelId: props.panelId, ...payload });
 }
@@ -85,6 +116,42 @@ function handleCommit(payload: { changes: PendingGridChange[] }): void {
     type: 'commit',
     panelId: props.panelId,
     changes: payload.changes
+  });
+}
+
+function handleExecuteSql(sql: string): void {
+  sqlLoading.value = true;
+  props.vscode.postMessage({
+    type: 'executeSql',
+    panelId: props.panelId,
+    sql
+  });
+}
+
+function openTableDrawer(): void {
+  tableDrawerOpen.value = true;
+  if (!structureData.value) {
+    refreshStructure();
+  }
+}
+
+function refreshStructure(): void {
+  structureLoading.value = true;
+  props.vscode.postMessage({
+    type: 'getTableStructure',
+    panelId: props.panelId
+  });
+}
+
+function replyDestructiveConfirm(approved: boolean): void {
+  if (!confirmRequest.value) return;
+  const requestId = confirmRequest.value.requestId;
+  confirmRequest.value = null;
+  props.vscode.postMessage({
+    type: 'confirmDestructive',
+    panelId: props.panelId,
+    requestId,
+    approved
   });
 }
 
@@ -105,6 +172,9 @@ onMounted(() => {
     };
     if (msg.panelId !== props.panelId || !msg.result) return;
     result.value = mapResult(msg.result);
+    if (visibleColumns.value.length === 0) {
+      visibleColumns.value = result.value.columns.map((c) => c.name);
+    }
     if (msg.tableMeta) {
       tableMeta.value = {
         editable: Boolean(msg.tableMeta.editable),
@@ -118,13 +188,57 @@ onMounted(() => {
       };
     }
     loading.value = false;
+    sqlLoading.value = false;
     errorMessage.value = '';
+  });
+
+  props.bridge.on('customSqlResult', (payload) => {
+    const msg = payload as { panelId?: string; result?: DbxGridResult };
+    if (msg.panelId !== props.panelId || !msg.result) return;
+    sqlLoading.value = false;
+    result.value = mapResult(msg.result);
+    isCustomQuery.value = true;
+    visibleColumns.value = result.value.columns.map((c) => c.name);
+    tableMeta.value = {
+      editable: false,
+      primaryKeyColumns: [],
+      readOnlyColumns: [],
+      reason: t('tableData.readOnlyCustom')
+    };
+    loading.value = false;
+    errorMessage.value = '';
+  });
+
+  props.bridge.on('requestConfirm', (payload) => {
+    const msg = payload as { panelId?: string; requestId: string; sql: string; reason?: string };
+    if (msg.panelId !== props.panelId) return;
+    sqlLoading.value = false;
+    confirmRequest.value = {
+      requestId: msg.requestId,
+      sql: msg.sql,
+      reason: msg.reason
+    };
+  });
+
+  props.bridge.on('structureResult', (payload) => {
+    const msg = payload as { panelId?: string; structure?: TableStructure };
+    if (msg.panelId !== props.panelId || !msg.structure) return;
+    structureLoading.value = false;
+    structureData.value = msg.structure;
+  });
+
+  props.bridge.on('structureError', (payload) => {
+    const msg = payload as { panelId?: string; message?: string };
+    if (msg.panelId !== props.panelId) return;
+    structureLoading.value = false;
+    showToast(String(msg.message ?? t('tableData.loadStructureFailed')));
   });
 
   props.bridge.on('queryError', (payload) => {
     const msg = payload as { panelId?: string; message?: string };
     if (msg.panelId !== props.panelId) return;
     loading.value = false;
+    sqlLoading.value = false;
     const message = String(msg.message ?? 'Error');
     if (result.value) {
       showToast(message);
@@ -137,7 +251,7 @@ onMounted(() => {
     const msg = payload as { panelId?: string; message?: string };
     if (msg.panelId !== props.panelId) return;
     loading.value = false;
-    showToast(String(msg.message ?? '提交失败'));
+    showToast(String(msg.message ?? t('tableData.commitFailed')));
   });
 
   props.bridge.on('pageResult', (payload) => {
@@ -153,7 +267,7 @@ onMounted(() => {
     };
     if (msg.panelId !== props.panelId || !msg.result) return;
     result.value = mapResult(msg.result);
-    if (msg.tableMeta) {
+    if (msg.tableMeta && !isCustomQuery.value) {
       tableMeta.value = {
         editable: Boolean(msg.tableMeta.editable),
         primaryKeyColumns: Array.isArray(msg.tableMeta.primaryKeyColumns)
@@ -173,18 +287,76 @@ onMounted(() => {
 <template>
   <div class="table-data-root">
     <header class="table-data-header">
-      <span class="dbx-badge-table">数据表</span>
+      <span class="dbx-badge-table">{{ t('tableData.badge') }}</span>
       <span class="dbx-chip">{{ tableName }}</span>
       <span class="dbx-chip dbx-chip-muted">
         <template v-if="locationPrefix">{{ locationPrefix }}@</template>{{ connectionLabel }}
       </span>
-      <span class="dbx-chip dbx-chip-muted">{{ fieldCount }} 字段</span>
+      <span class="dbx-chip dbx-chip-muted">{{ t('tableData.fieldsCount', { count: fieldCount }) }}</span>
       <span v-if="tableMeta.reason" class="dbx-chip dbx-chip-muted">{{ tableMeta.reason }}</span>
       <span class="header-spacer" />
-      <button type="button" class="dbx-btn">字段筛选</button>
-      <button type="button" class="dbx-btn">表属性</button>
+
+      <!-- SQL Console Toggle Button -->
+      <button
+        type="button"
+        class="dbx-btn"
+        :class="{ 'dbx-btn-primary': showSqlConsole }"
+        :title="t('tableData.sqlConsoleToggle')"
+        @click="showSqlConsole = !showSqlConsole"
+      >
+        <Terminal :size="12" />
+        SQL
+      </button>
+
+      <!-- Column Filter Button with Popover -->
+      <div class="popover-wrapper">
+        <button
+          type="button"
+          class="dbx-btn"
+          :class="{ active: columnFilterOpen }"
+          :title="t('tableData.columnFilterTitle')"
+          @click="columnFilterOpen = !columnFilterOpen"
+        >
+          <Filter :size="12" />
+          {{ t('tableData.columnFilter') }}
+          <span v-if="visibleColumns.length && visibleColumns.length < fieldCount" class="count-badge">
+            {{ visibleColumns.length }}/{{ fieldCount }}
+          </span>
+        </button>
+        <ColumnFilterPopover
+          v-if="columnFilterOpen"
+          :columns="result?.columns ?? []"
+          :visible-columns="visibleColumns.length ? visibleColumns : (result?.columns.map(c => c.name) ?? [])"
+          :primary-key-columns="tableMeta.primaryKeyColumns"
+          @update:visible-columns="visibleColumns = $event"
+          @close="columnFilterOpen = false"
+        />
+      </div>
+
+      <!-- Table Property Button with Drawer -->
+      <button
+        type="button"
+        class="dbx-btn"
+        :class="{ active: tableDrawerOpen }"
+        :title="t('tableData.tablePropertiesTitle')"
+        @click="openTableDrawer"
+      >
+        {{ t('tableData.tableProperties') }}
+      </button>
     </header>
 
+    <!-- Collapsible Embedded SQL Console -->
+    <SqlConsole
+      v-if="showSqlConsole"
+      v-model="sqlText"
+      :loading="sqlLoading"
+      :table-name="tableName"
+      :columns="result?.columns ?? []"
+      @execute="handleExecuteSql"
+      @close="showSqlConsole = false"
+    />
+
+    <!-- Main Data Grid -->
     <DbxDataGrid
       class="table-data-grid"
       :result="result"
@@ -195,17 +367,55 @@ onMounted(() => {
       :primary-key-columns="tableMeta.primaryKeyColumns"
       :read-only-columns="tableMeta.readOnlyColumns"
       :table-name="tableName"
+      :visible-column-names="visibleColumns.length ? visibleColumns : undefined"
+      :initial-where="currentWhere"
+      :initial-order-by="currentOrderBy"
       context="table"
       @reload="handleReload"
       @fetch-page="handleFetchPage"
       @commit="handleCommit"
+      @update:where="currentWhere = $event; updateBaseSql()"
+      @update:order-by="currentOrderBy = $event; updateBaseSql()"
     />
 
+    <!-- Slide-over Table Property Drawer -->
+    <TablePropertyDrawer
+      :open="tableDrawerOpen"
+      :table-name="tableName"
+      :database="database"
+      :schema="schema"
+      :structure="structureData"
+      :loading="structureLoading"
+      @close="tableDrawerOpen = false"
+      @refresh="refreshStructure"
+    />
+
+    <!-- Operation Failed Toast Modal -->
     <div v-if="toastMessage" class="table-data-toast-overlay" @click="dismissToast">
       <div class="table-data-toast" role="alert" @click.stop>
-        <p class="table-data-toast-title">操作失败</p>
+        <p class="table-data-toast-title">{{ t('tableData.opFailed') }}</p>
         <p class="table-data-toast-message">{{ toastMessage }}</p>
-        <button type="button" class="dbx-btn dbx-btn-primary" @click="dismissToast">确定</button>
+        <button type="button" class="dbx-btn dbx-btn-primary" @click="dismissToast">{{ t('tableData.ok') }}</button>
+      </div>
+    </div>
+
+    <!-- Destructive SQL Confirmation Modal -->
+    <div v-if="confirmRequest" class="table-data-toast-overlay">
+      <div class="table-data-toast confirm-dialog" role="dialog" @click.stop>
+        <div class="confirm-header">
+          <AlertTriangle :size="18" class="warn-icon" />
+          <p class="table-data-toast-title">{{ t('tableData.destructiveTitle') }}</p>
+        </div>
+        <p class="confirm-desc">
+          {{ confirmRequest.reason || t('queryWorkspace.confirmDesc') }}
+        </p>
+        <pre class="confirm-sql"><code>{{ confirmRequest.sql }}</code></pre>
+        <div class="confirm-actions">
+          <button type="button" class="dbx-btn" @click="replyDestructiveConfirm(false)">{{ t('queryWorkspace.cancel') }}</button>
+          <button type="button" class="dbx-btn dbx-btn-danger" @click="replyDestructiveConfirm(true)">
+            {{ t('tableData.destructiveConfirm') }}
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -235,6 +445,19 @@ onMounted(() => {
   flex: 1;
 }
 
+.popover-wrapper {
+  position: relative;
+}
+
+.count-badge {
+  background: var(--primary, #3b82f6);
+  color: #fff;
+  border-radius: 999px;
+  padding: 0 5px;
+  font-size: 10px;
+  margin-left: 4px;
+}
+
 .table-data-grid {
   flex: 1;
   min-height: 0;
@@ -243,23 +466,33 @@ onMounted(() => {
 .table-data-toast-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 250;
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--background) 35%, transparent);
+  background: rgba(0, 0, 0, 0.45);
   padding: 16px;
 }
 
 .table-data-toast {
-  width: min(420px, calc(100vw - 32px));
+  width: min(460px, calc(100vw - 32px));
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--vscode-editor-background, var(--background));
   color: var(--foreground);
-  box-shadow: 0 8px 28px color-mix(in srgb, var(--foreground) 22%, transparent);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
   padding: 16px;
   display: grid;
-  gap: 10px;
+  gap: 12px;
+}
+
+.confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.warn-icon {
+  color: #f59e0b;
 }
 
 .table-data-toast-title {
@@ -268,11 +501,47 @@ onMounted(() => {
   font-weight: 600;
 }
 
+.confirm-desc {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.85;
+  line-height: 1.5;
+}
+
+.confirm-sql {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--muted);
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dbx-btn-danger {
+  background: var(--destructive, #ef4444);
+  color: #fff;
+  border-color: var(--destructive, #ef4444);
+}
+
+.dbx-btn-danger:hover {
+  background: color-mix(in srgb, var(--destructive, #ef4444) 85%, black);
+}
+
 .table-data-toast-message {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
   word-break: break-word;
-  color: var(--destructive);
+  color: var(--destructive, #ef4444);
 }
 </style>

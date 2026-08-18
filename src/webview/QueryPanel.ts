@@ -13,6 +13,7 @@ import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
 import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
 import { themeBodyClass } from './theme';
+import { getAllWebviewStrings, t } from '../i18n/t';
 
 interface QueryMessage {
   type?: string;
@@ -52,7 +53,9 @@ export class QueryPanel {
     initialSql?: string
   ): void {
     if (connection.driver === 'redis') {
-      void vscode.window.showErrorMessage('SQL queries are not available for Redis connections.');
+      void vscode.window.showErrorMessage(
+        t('This command is only available for SQL connections.')
+      );
       return;
     }
 
@@ -62,7 +65,7 @@ export class QueryPanel {
     } catch (error) {
       if (error instanceof Error && error.message === 'MAX_PANELS') {
         void vscode.window.showWarningMessage(
-          'AT Database supports up to 8 query panels. Close an existing query tab and try again.'
+          t('AT Database supports up to 8 query panels. Close an existing query tab and try again.')
         );
         return;
       }
@@ -71,7 +74,7 @@ export class QueryPanel {
 
     const panel = vscode.window.createWebviewPanel(
       'dbQuery',
-      `Query: ${connection.label}`,
+      t('Query: {label}', { label: connection.label }),
       vscode.ViewColumn.One,
       {
         enableScripts: true,
@@ -95,7 +98,8 @@ export class QueryPanel {
       },
       {
         panelId,
-        bodyAttributes: `class="${themeClass}" data-initial-sql="${escapedInitialSql}"`
+        bodyAttributes: `class="${themeClass}" data-initial-sql="${escapedInitialSql}"`,
+        strings: getAllWebviewStrings()
       }
     );
 
@@ -132,7 +136,7 @@ export class QueryPanel {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
-            message: 'Destructive SQL execution cancelled.'
+            message: t('Destructive SQL execution cancelled.')
           });
           return;
         }
@@ -171,7 +175,7 @@ export class QueryPanel {
               client.executeQuery(options, page.sql, page.params)
             ),
             30_000,
-            'Query timed out after 30s'
+            t('Query timed out after 30s')
           );
           panel.webview.postMessage({ type: 'pageResult', panelId, result });
         } catch (error) {
@@ -249,7 +253,7 @@ async function executeAndReply(
         client.executeQuery(options, sql)
       ),
       30_000,
-      'Query timed out after 30s'
+      t('Query timed out after 30s')
     );
     webview.postMessage({ type: 'queryResult', panelId, result });
     return result;

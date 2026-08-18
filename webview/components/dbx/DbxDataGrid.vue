@@ -40,6 +40,9 @@ import { hitTestGrid } from '../../lib/dbx/gridHitTest';
 import { computeCellEditorRect } from '../../lib/dbx/gridEditorLayout';
 import { applyHorizontalWheelScroll, computeHorizontalScrollbarMetrics, resolveCanvasSurfaceWidth, scrollLeftFromThumbPosition } from '../../utils/canvasGridLayout';
 import GridFindBar from './GridFindBar.vue';
+import VisualFilterBuilder from './VisualFilterBuilder.vue';
+import SmartSortDropdown from './SmartSortDropdown.vue';
+import { t } from '../../i18n';
 
 export interface DbxColumn {
   name: string;
@@ -73,6 +76,9 @@ const props = withDefaults(
     showEditActions?: boolean;
     editMode?: 'none' | 'staged' | 'immediate';
     context?: 'results' | 'table';
+    visibleColumnNames?: string[];
+    initialWhere?: string;
+    initialOrderBy?: string;
   }>(),
   {
     loading: false,
@@ -83,7 +89,10 @@ const props = withDefaults(
     readOnlyColumns: () => [],
     showEditActions: undefined,
     editMode: 'none',
-    context: 'results'
+    context: 'results',
+    visibleColumnNames: undefined,
+    initialWhere: '',
+    initialOrderBy: ''
   }
 );
 
@@ -95,24 +104,48 @@ const emit = defineEmits<{
       limit: number;
       sort?: { column: string; dir: 'asc' | 'desc' };
       filter?: { column: string; value: string };
+      customWhere?: string;
+      customOrderBy?: string;
     }
   ];
   'update-cell': [payload: UpdateCellPayload];
   commit: [payload: { changes: PendingGridChange[] }];
+  'update:where': [where: string];
+  'update:orderBy': [orderBy: string];
 }>();
 
 const ROW_NUM_WIDTH = 48;
 const DEFAULT_COL_WIDTH = 160;
 
 const rowStatusFilter = ref<'all' | 'changed'>('all');
-const whereInput = ref('');
-const orderByInput = ref('');
+const whereInput = ref(props.initialWhere ?? '');
+const orderByInput = ref(props.initialOrderBy ?? '');
+const filterBuilderOpen = ref(false);
+const sortDropdownOpen = ref(false);
 const offset = ref(0);
 const limit = ref(50);
 const sortColumn = ref('');
 const sortDir = ref<'asc' | 'desc' | ''>('');
 const filterColumn = ref('');
 const filterValue = ref('');
+
+watch(
+  () => props.initialWhere,
+  (val) => {
+    if (val !== undefined && val !== whereInput.value) {
+      whereInput.value = val;
+    }
+  }
+);
+
+watch(
+  () => props.initialOrderBy,
+  (val) => {
+    if (val !== undefined && val !== orderByInput.value) {
+      orderByInput.value = val;
+    }
+  }
+);
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const scrollerRef = ref<HTMLDivElement | null>(null);
@@ -151,9 +184,36 @@ const resolvedShowEditActions = computed(
 const canStagedEdit = computed(() => props.editMode === 'staged' && props.editable);
 const canImmediateEdit = computed(() => props.editMode === 'immediate' && props.editable);
 
-const columnWidths = computed(() =>
-  (props.result?.columns ?? []).map(() => DEFAULT_COL_WIDTH)
-);
+const displayedColumns = computed(() => {
+  if (!props.result?.columns) return [];
+  const names = props.visibleColumnNames;
+  if (!names || names.length === 0) {
+    return props.result.columns.map((col, idx) => ({ col, originalIndex: idx }));
+  }
+  const nameSet = new Set(names);
+  const filtered = props.result.columns
+    .map((col, idx) => ({ col, originalIndex: idx }))
+    .filter((entry) => nameSet.has(entry.col.name));
+  return filtered.length > 0
+    ? filtered
+    : props.result.columns.map((col, idx) => ({ col, originalIndex: idx }));
+});
+
+const columnWidths = computed(() => {
+  const count = displayedColumns.value.length;
+  if (count === 0) return [];
+  const baseWidth = count * DEFAULT_COL_WIDTH;
+  const availWidth = Math.max(0, canvasViewportWidth.value - ROW_NUM_WIDTH);
+  if (availWidth > baseWidth) {
+    const extraTotal = availWidth - baseWidth;
+    const extraPerCol = Math.floor(extraTotal / count);
+    const remainder = extraTotal % count;
+    return displayedColumns.value.map((_, idx) =>
+      DEFAULT_COL_WIDTH + extraPerCol + (idx === count - 1 ? remainder : 0)
+    );
+  }
+  return displayedColumns.value.map(() => DEFAULT_COL_WIDTH);
+});
 
 const columnOffsets = computed(() => {
   const offsets: number[] = [];
@@ -196,13 +256,24 @@ const canvasSurfaceWidth = computed(() =>
   resolveCanvasSurfaceWidth(totalWidth.value, canvasViewportWidth.value)
 );
 
+const quickFilterText = ref('');
+
 const visibleRowEntries = computed(() => {
-  const base = editableRows.value.map((row, sourceIndex) => ({ row, sourceIndex }));
-  if (rowStatusFilter.value !== 'changed') {
-    return base;
+  let base = editableRows.value.map((row, sourceIndex) => ({ row, sourceIndex }));
+  if (rowStatusFilter.value === 'changed') {
+    const changedSet = new Set(filterChangedRows(editableRows.value).map((row) => row.id));
+    base = base.filter((entry) => changedSet.has(entry.row.id));
   }
-  const changedSet = new Set(filterChangedRows(editableRows.value).map((row) => row.id));
-  return base.filter((entry) => changedSet.has(entry.row.id));
+  const q = quickFilterText.value.trim().toLowerCase();
+  if (q) {
+    base = base.filter(({ row }) =>
+      row.data.some((val) => {
+        if (val === null || val === undefined) return false;
+        return String(val).toLowerCase().includes(q);
+      })
+    );
+  }
+  return base;
 });
 
 const contentHeight = computed(
@@ -361,7 +432,7 @@ function paintCanvas(): void {
     rowAt,
     renderedColumnWidths: columnWidths.value,
     renderedColumnOffsets: columnOffsets.value,
-    visibleColumnIndexes: result.columns.map((_, index) => index),
+    visibleColumnIndexes: displayedColumns.value.map((d) => d.originalIndex),
     rowNumberWidth: ROW_NUM_WIDTH,
     hoverCell: null,
     isScrolling: false,
@@ -416,87 +487,99 @@ function onCanvasWheel(event: WheelEvent): void {
     event.deltaY,
     event.shiftKey
   );
-  if (nextLeft === null) return;
-  event.preventDefault();
-  setScrollLeft(nextLeft);
+  if (nextLeft !== null) {
+    setScrollLeft(nextLeft);
+    event.preventDefault();
+  }
 }
 
 function startHScrollDrag(event: PointerEvent): void {
   const track = hScrollTrackRef.value;
   if (!track || !horizontalScrollbar.value.hasOverflow) return;
-  const thumb = track.querySelector('.dbx-hscroll-thumb') as HTMLElement | null;
-  const trackRect = track.getBoundingClientRect();
-  const thumbRect = thumb?.getBoundingClientRect();
-  const thumbOffsetPx = thumbRect ? event.clientX - thumbRect.left : 0;
-  if (!thumbRect || event.target === track) {
-    setScrollLeft(
-      scrollLeftFromThumbPosition(
-        event.clientX,
-        trackRect,
-        horizontalScrollbar.value.thumbWidthPercent,
-        thumbOffsetPx,
-        horizontalScrollbar.value.maxScrollLeft
-      )
-    );
+  try {
+    track.setPointerCapture(event.pointerId);
+  } catch {
+    // ignore pointer capture errors in unsupported environments
   }
-  hScrollDragState = { thumbOffsetPx };
   hScrollDragging.value = true;
-  document.body.style.userSelect = 'none';
-  window.addEventListener('pointermove', onHScrollDragMove, true);
-  window.addEventListener('pointerup', stopHScrollDrag, true);
-  window.addEventListener('pointercancel', stopHScrollDrag, true);
-}
+  const trackRect = track.getBoundingClientRect();
+  const trackWidth = trackRect.width;
+  if (trackWidth <= 0) return;
+  const pointerX = event.clientX - trackRect.left;
+  const thumbWidth = (horizontalScrollbar.value.thumbWidthPercent / 100) * trackWidth;
+  const currentThumbLeft = (horizontalScrollbar.value.thumbLeftPercent / 100) * trackWidth;
+  const clickedInsideThumb = pointerX >= currentThumbLeft && pointerX <= currentThumbLeft + thumbWidth;
 
-function onHScrollDragMove(event: PointerEvent): void {
-  const track = hScrollTrackRef.value;
-  const dragState = hScrollDragState;
-  if (!track || !dragState) return;
-  event.preventDefault();
+  if (clickedInsideThumb) {
+    hScrollDragState = { thumbOffsetPx: pointerX - currentThumbLeft };
+    return;
+  }
+
+  const thumbOffsetPx = thumbWidth / 2;
+  hScrollDragState = { thumbOffsetPx };
   setScrollLeft(
     scrollLeftFromThumbPosition(
       event.clientX,
-      track.getBoundingClientRect(),
+      trackRect,
       horizontalScrollbar.value.thumbWidthPercent,
-      dragState.thumbOffsetPx,
+      thumbOffsetPx,
       horizontalScrollbar.value.maxScrollLeft
     )
   );
 }
 
-function stopHScrollDrag(): void {
-  hScrollDragState = null;
+function onHScrollDragMove(event: PointerEvent): void {
+  if (!hScrollDragging.value || !hScrollDragState) return;
+  const track = hScrollTrackRef.value;
+  if (!track) return;
+  const trackRect = track.getBoundingClientRect();
+  if (trackRect.width <= 0) return;
+  setScrollLeft(
+    scrollLeftFromThumbPosition(
+      event.clientX,
+      trackRect,
+      horizontalScrollbar.value.thumbWidthPercent,
+      hScrollDragState.thumbOffsetPx,
+      horizontalScrollbar.value.maxScrollLeft
+    )
+  );
+}
+
+function stopHScrollDrag(event?: PointerEvent): void {
+  if (event && hScrollTrackRef.value?.hasPointerCapture(event.pointerId)) {
+    try {
+      hScrollTrackRef.value.releasePointerCapture(event.pointerId);
+    } catch {
+      // ignore
+    }
+  }
   hScrollDragging.value = false;
-  document.body.style.userSelect = '';
-  window.removeEventListener('pointermove', onHScrollDragMove, true);
-  window.removeEventListener('pointerup', stopHScrollDrag, true);
-  window.removeEventListener('pointercancel', stopHScrollDrag, true);
+  hScrollDragState = null;
 }
 
 function clearTransientState(): void {
   selection.value = clearSelection();
+  editingCell.value = null;
   findOpen.value = false;
   findQuery.value = '';
   findMatches.value = [];
   findIndex.value = 0;
-  editingCell.value = null;
+  hideContextMenu();
 }
 
-function syncEditableRowsFromResult(): void {
-  const result = props.result;
-  if (!result) {
+function syncEditableRowsFromResult(nextResult: DbxGridResult | null = props.result): void {
+  const res = nextResult ?? props.result;
+  if (!res || !res.rows || !res.columns) {
     editableRows.value = [];
     return;
   }
   editableRows.value = createRowsFromResult(
-    result.rows,
-    result.columns.map((column) => column.name)
+    res.rows,
+    res.columns.map((c) => c.name)
   );
 }
 
 function resetOnPageChange(): void {
-  if (props.editMode === 'staged') {
-    editableRows.value = rollbackEdits(editableRows.value);
-  }
   clearTransientState();
 }
 
@@ -507,7 +590,14 @@ function requestPage(): void {
     limit: number;
     sort?: { column: string; dir: 'asc' | 'desc' };
     filter?: { column: string; value: string };
-  } = { offset: offset.value, limit: limit.value };
+    customWhere?: string;
+    customOrderBy?: string;
+  } = {
+    offset: offset.value,
+    limit: limit.value,
+    customWhere: whereInput.value.trim() || undefined,
+    customOrderBy: orderByInput.value.trim() || undefined
+  };
   if (sortColumn.value && sortDir.value) {
     payload.sort = { column: sortColumn.value, dir: sortDir.value };
   }
@@ -521,7 +611,21 @@ function requestPage(): void {
 function applyWhereOrder(): void {
   resetOnPageChange();
   offset.value = 0;
-  emit('reload');
+  emit('update:where', whereInput.value);
+  emit('update:orderBy', orderByInput.value);
+  requestPage();
+}
+
+function onFilterBuilderApply(clause: string): void {
+  whereInput.value = clause;
+  filterBuilderOpen.value = false;
+  applyWhereOrder();
+}
+
+function onSortDropdownSelect(clause: string): void {
+  orderByInput.value = clause;
+  sortDropdownOpen.value = false;
+  applyWhereOrder();
 }
 
 function toggleSort(column: string): void {
@@ -529,13 +633,17 @@ function toggleSort(column: string): void {
   if (sortColumn.value !== column) {
     sortColumn.value = column;
     sortDir.value = 'asc';
+    orderByInput.value = `${column} ASC`;
   } else if (sortDir.value === 'asc') {
     sortDir.value = 'desc';
+    orderByInput.value = `${column} DESC`;
   } else {
     sortColumn.value = '';
     sortDir.value = '';
+    orderByInput.value = '';
   }
   offset.value = 0;
+  emit('update:orderBy', orderByInput.value);
   requestPage();
 }
 
@@ -565,7 +673,7 @@ function onCanvasClick(event: MouseEvent): void {
   const hit = performHitTest(event);
   const bounds = {
     rowCount: visibleRowEntries.value.length,
-    colCount: props.result?.columns.length ?? 0
+    colCount: displayedColumns.value.length
   };
   if (hit.kind === 'row') {
     selection.value = reduceGridSelection(
@@ -589,8 +697,8 @@ function onCanvasClick(event: MouseEvent): void {
   paintCanvas();
 }
 
-function canCellBeEdited(visibleRow: number, col: number): boolean {
-  const column = props.result?.columns[col];
+function canCellBeEdited(visibleRow: number, originalCol: number): boolean {
+  const column = props.result?.columns[originalCol];
   if (!column || (!canImmediateEdit.value && !canStagedEdit.value)) {
     return false;
   }
@@ -602,14 +710,15 @@ function canCellBeEdited(visibleRow: number, col: number): boolean {
 
 function onCanvasDoubleClick(event: MouseEvent): void {
   const hit = performHitTest(event);
-  if (hit.kind !== 'cell' || !canCellBeEdited(hit.row, hit.col)) {
+  const displayed = displayedColumns.value[hit.col];
+  if (hit.kind !== 'cell' || !displayed || !canCellBeEdited(hit.row, displayed.originalIndex)) {
     return;
   }
   const sourceRow = visibleRowEntries.value[hit.row]?.sourceIndex;
   if (sourceRow === undefined) {
     return;
   }
-  const current = editableRows.value[sourceRow]?.data[hit.col];
+  const current = editableRows.value[sourceRow]?.data[displayed.originalIndex];
   editingCell.value = {
     visibleRow: hit.row,
     sourceRow,
@@ -735,14 +844,16 @@ function submitEdit(): void {
     return;
   }
   const { sourceRow, col, value } = editingCell.value;
-  const column = props.result.columns[col]?.name;
-  if (!column) {
+  const displayed = displayedColumns.value[col];
+  if (!displayed) {
     editingCell.value = null;
     return;
   }
+  const originalCol = displayed.originalIndex;
+  const column = displayed.col.name;
 
   if (canStagedEdit.value) {
-    editableRows.value = applyCellEdit(editableRows.value, sourceRow, col, value);
+    editableRows.value = applyCellEdit(editableRows.value, sourceRow, originalCol, value);
     editingCell.value = null;
     paintCanvas();
     return;
@@ -860,12 +971,12 @@ function onCommit(): void {
 
 watch(
   () => props.result,
-  () => {
+  (newResult) => {
     if (props.editMode === 'staged') {
       editableRows.value = rollbackEdits(editableRows.value);
     }
     clearTransientState();
-    syncEditableRowsFromResult();
+    syncEditableRowsFromResult(newResult);
     requestAnimationFrame(() => {
       updateViewportSize();
       paintCanvas();
@@ -917,6 +1028,8 @@ onMounted(() => {
   window.addEventListener('resize', updateViewportSize);
   window.addEventListener('keydown', onWindowKeydown);
   window.addEventListener('pointerdown', onOutsidePointerDown, true);
+  window.addEventListener('pointermove', onHScrollDragMove);
+  window.addEventListener('pointerup', stopHScrollDrag);
 });
 
 onUnmounted(() => {
@@ -928,73 +1041,134 @@ onUnmounted(() => {
   window.removeEventListener('resize', updateViewportSize);
   window.removeEventListener('keydown', onWindowKeydown);
   window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+  window.removeEventListener('pointermove', onHScrollDragMove);
+  window.removeEventListener('pointerup', stopHScrollDrag);
 });
 </script>
 
 <template>
   <div class="dbx-grid-root">
     <div class="dbx-topbar">
-      <div v-if="context === 'table'" class="dbx-topbar-section">
-        <select v-model="rowStatusFilter" class="dbx-select-compact">
-          <option value="all">全部行</option>
-          <option value="changed">已修改行</option>
-        </select>
-      </div>
+      <!-- When in SQL table mode -->
+      <template v-if="context === 'table'">
+        <div class="dbx-topbar-section">
+          <select v-model="rowStatusFilter" class="dbx-select-compact">
+            <option value="all">{{ t('dbxGrid.allRows') }}</option>
+            <option value="changed">{{ t('dbxGrid.changedRows') }}</option>
+          </select>
+        </div>
 
-      <div class="dbx-where-order">
-        <div class="dbx-where">
-          <Filter class="dbx-filter-icon" />
-          <span class="dbx-label-where">WHERE</span>
+        <div class="dbx-where-order">
+          <div class="dbx-where" style="position: relative; overflow: visible;">
+            <button
+              type="button"
+              class="dbx-icon-btn dbx-filter-btn"
+              :class="{ active: filterBuilderOpen || Boolean(whereInput.trim()) }"
+              :title="t('dbxGrid.filterBuilder')"
+              @click.stop="filterBuilderOpen = !filterBuilderOpen"
+            >
+              <Filter :size="12" class="dbx-filter-icon" />
+            </button>
+            <span class="dbx-label-where">WHERE</span>
+            <input
+              v-model="whereInput"
+              class="dbx-inline-input"
+              spellcheck="false"
+              :placeholder="t('dbxGrid.wherePlaceholder')"
+              @keydown.enter.prevent="applyWhereOrder"
+            />
+            <button v-if="whereInput" type="button" class="dbx-icon-btn" :title="t('dbxGrid.clearWhere')" @click.stop="whereInput = ''; applyWhereOrder()">
+              <X :size="12" />
+            </button>
+
+            <VisualFilterBuilder
+              v-if="filterBuilderOpen"
+              :columns="result?.columns ?? []"
+              :current-where="whereInput"
+              @apply="onFilterBuilderApply"
+              @close="filterBuilderOpen = false"
+            />
+          </div>
+          <div class="dbx-splitter" />
+          <div class="dbx-order" style="position: relative; overflow: visible;">
+            <span class="dbx-label-order">ORDER BY</span>
+            <input
+              v-model="orderByInput"
+              class="dbx-inline-input"
+              spellcheck="false"
+              :placeholder="t('dbxGrid.orderByPlaceholder')"
+              @keydown.enter.prevent="applyWhereOrder"
+            />
+            <button
+              type="button"
+              class="dbx-icon-btn dbx-order-btn"
+              :class="{ active: sortDropdownOpen }"
+              :title="t('dbxGrid.smartSortTitle')"
+              @click.stop="sortDropdownOpen = !sortDropdownOpen"
+            >
+              <ChevronDown :size="12" />
+            </button>
+            <button v-if="orderByInput" type="button" class="dbx-icon-btn" :title="t('dbxGrid.clearOrderBy')" @click.stop="orderByInput = ''; applyWhereOrder()">
+              <X :size="12" />
+            </button>
+
+            <SmartSortDropdown
+              v-if="sortDropdownOpen"
+              :columns="result?.columns ?? []"
+              :where-text="whereInput"
+              :current-order-by="orderByInput"
+              :primary-key-columns="primaryKeyColumns"
+              @select="onSortDropdownSelect"
+              @close="sortDropdownOpen = false"
+            />
+          </div>
+        </div>
+      </template>
+
+      <!-- When in results / Redis mode: show Quick Search / Filter Bar -->
+      <template v-else>
+        <div class="dbx-quick-filter">
+          <Filter :size="12" class="dbx-filter-icon" />
           <input
-            v-model="whereInput"
+            v-model="quickFilterText"
             class="dbx-inline-input"
             spellcheck="false"
-            @keydown.enter.prevent="applyWhereOrder"
+            :placeholder="t('dbxGrid.filterPlaceholder')"
           />
-          <button v-if="whereInput" type="button" class="dbx-icon-btn" @click="whereInput = ''; applyWhereOrder()">
+          <button v-if="quickFilterText" type="button" class="dbx-icon-btn" :title="t('dbxGrid.clearFilter')" @click.stop="quickFilterText = ''">
             <X :size="12" />
           </button>
+          <span v-if="quickFilterText && visibleRowEntries.length !== editableRows.length" class="dbx-filter-count">
+            {{ t('dbxGrid.filterCount', { filtered: visibleRowEntries.length, total: editableRows.length }) }}
+          </span>
         </div>
-        <div class="dbx-splitter" />
-        <div class="dbx-order">
-          <span class="dbx-label-order">ORDER BY</span>
-          <input
-            v-model="orderByInput"
-            class="dbx-inline-input"
-            spellcheck="false"
-            @keydown.enter.prevent="applyWhereOrder"
-          />
-          <button type="button" class="dbx-icon-btn">
-            <ChevronDown :size="12" />
-          </button>
-        </div>
-      </div>
+      </template>
 
       <div class="dbx-topbar-actions">
         <button type="button" class="dbx-btn" :disabled="loading" @click="emit('reload')">
           <RefreshCcw :size="12" />
-          刷新
+          {{ t('dbxGrid.refresh') }}
         </button>
         <template v-if="context === 'table' && resolvedShowEditActions">
           <button v-if="canStagedEdit" type="button" class="dbx-btn" @click="onAddRow">
             <Plus :size="12" />
-            新增行
+            {{ t('dbxGrid.addRow') }}
           </button>
           <button v-if="canStagedEdit" type="button" class="dbx-btn dbx-btn-primary" @click="onCommit">
             <Save :size="12" />
-            提交
+            {{ t('dbxGrid.commit') }}
           </button>
           <button v-if="canStagedEdit" type="button" class="dbx-btn" @click="onRollback">
             <RotateCcw :size="12" />
-            回滚
+            {{ t('dbxGrid.rollback') }}
           </button>
         </template>
       </div>
     </div>
 
-    <div v-if="loading" class="dbx-state">正在加载…</div>
+    <div v-if="loading" class="dbx-state">{{ t('dbxGrid.loading') }}</div>
     <div v-else-if="errorMessage" class="dbx-state dbx-state-error">{{ errorMessage }}</div>
-    <div v-else-if="!result?.columns.length" class="dbx-state">暂无数据</div>
+    <div v-else-if="!result?.columns.length" class="dbx-state">{{ t('dbxGrid.noData') }}</div>
 
     <template v-else>
       <div class="dbx-grid-data">
@@ -1003,18 +1177,18 @@ onUnmounted(() => {
           <div class="dbx-header-cols-clip">
             <div class="dbx-header-cols" :style="headerColumnsStyle">
               <div
-                v-for="(col, idx) in result.columns"
-                :key="col.name"
+                v-for="(item, idx) in displayedColumns"
+                :key="item.col.name"
                 class="dbx-header-cell"
                 :style="{ width: `${columnWidths[idx]}px` }"
-                @click="toggleSort(col.name)"
+                @click="toggleSort(item.col.name)"
               >
                 <div class="dbx-header-name">
-                  <span class="dbx-col-title">{{ col.name }}</span>
-                  <component :is="sortIcon(col.name)" :size="12" class="dbx-sort-icon" />
+                  <span class="dbx-col-title">{{ item.col.name }}</span>
+                  <component :is="sortIcon(item.col.name)" :size="12" class="dbx-sort-icon" />
                 </div>
-                <span class="dbx-col-type" :class="typeColorClass(col.dataType)">
-                  {{ formatHeaderType(col.dataType) }}
+                <span class="dbx-col-type" :class="typeColorClass(item.col.dataType)">
+                  {{ formatHeaderType(item.col.dataType) }}
                 </span>
               </div>
             </div>
@@ -1076,6 +1250,10 @@ onUnmounted(() => {
             class="dbx-hscroll-track"
             :class="{ 'dbx-hscroll-track--dragging': hScrollDragging }"
             @pointerdown="startHScrollDrag"
+            @pointermove="onHScrollDragMove"
+            @pointerup="stopHScrollDrag"
+            @pointercancel="stopHScrollDrag"
+            @lostpointercapture="stopHScrollDrag"
           >
             <div class="dbx-hscroll-thumb" :style="hScrollThumbStyle" />
           </div>
@@ -1087,7 +1265,7 @@ onUnmounted(() => {
           >
             <button type="button" class="dbx-context-menu-item" @click="onContextMenuCopy">
               <Copy :size="12" />
-              复制
+              {{ t('dbxGrid.copy') }}
             </button>
           </div>
         </div>
@@ -1099,10 +1277,10 @@ onUnmounted(() => {
           <option :value="50">50</option>
           <option :value="100">100</option>
         </select>
-        <span class="dbx-footer-text">行/页</span>
+        <span class="dbx-footer-text">{{ t('dbxGrid.rowsPerPage') }}</span>
         <span class="dbx-footer-spacer" />
         <button type="button" class="dbx-btn" :disabled="offset <= 0" @click="offset = Math.max(0, offset - limit); requestPage()">
-          上一页
+          {{ t('dbxGrid.prevPage') }}
         </button>
         <span class="dbx-footer-text">{{ currentPage }} / {{ totalPages }}</span>
         <button
@@ -1111,10 +1289,10 @@ onUnmounted(() => {
           :disabled="result.totalCount !== undefined && offset + limit >= result.totalCount"
           @click="offset += limit; requestPage()"
         >
-          下一页
+          {{ t('dbxGrid.nextPage') }}
         </button>
         <span v-if="result.totalCount !== undefined" class="dbx-footer-text">
-          共 {{ result.totalCount }} 行
+          {{ t('dbxGrid.totalRows', { count: result.totalCount }) }}
         </span>
       </div>
     </template>
@@ -1138,7 +1316,9 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--muted) 20%, transparent);
   font-size: 12px;
-  overflow-x: auto;
+  overflow: visible;
+  position: relative;
+  z-index: 60;
 }
 
 .dbx-topbar-section {
@@ -1161,6 +1341,8 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   align-items: stretch;
+  overflow: visible;
+  position: relative;
 }
 
 .dbx-where,
@@ -1171,10 +1353,28 @@ onUnmounted(() => {
   gap: 4px;
   padding: 4px 8px;
   min-width: 0;
+  overflow: visible;
+  position: relative;
 }
 
 .dbx-where {
   border-right: 1px solid var(--border);
+}
+
+.dbx-quick-filter {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  min-width: 0;
+}
+
+.dbx-filter-count {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-left: 4px;
+  flex-shrink: 0;
 }
 
 .dbx-filter-icon {
@@ -1298,6 +1498,11 @@ body.vscode-dark .dbx-header-bar {
   height: 10px;
 }
 
+.dbx-body-scroller::-webkit-scrollbar:horizontal {
+  height: 0;
+  display: none;
+}
+
 .dbx-body-scroller::-webkit-scrollbar-track {
   background: transparent;
 }
@@ -1391,6 +1596,7 @@ body.vscode-dark .dbx-header-bar {
   margin: 2px 10px 4px calc(48px + 8px);
   cursor: pointer;
   touch-action: none;
+  user-select: none;
   opacity: 0.5;
   transition: opacity 140ms ease;
 }
@@ -1423,6 +1629,7 @@ body.vscode-dark .dbx-header-bar {
   min-width: 24px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--foreground) 34%, transparent);
+  pointer-events: none;
   transition:
     height 120ms ease,
     top 120ms ease,

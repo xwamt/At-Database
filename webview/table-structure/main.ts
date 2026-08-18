@@ -9,9 +9,22 @@ const vscode = acquireVsCodeApi();
 const bridge = createBridge(vscode);
 const panelId = document.body.dataset.panelId ?? '';
 const target = document.body.dataset.target
-  ? (JSON.parse(decodeURIComponent(document.body.dataset.target)) as { database?: string; table?: string })
+  ? (JSON.parse(decodeURIComponent(document.body.dataset.target)) as {
+      database?: string;
+      table?: string;
+      driver?: string;
+      connectionLabel?: string;
+    })
   : {};
 
-createApp(App, { vscode, bridge, panelId, database: target.database ?? '', table: target.table ?? '' })
+createApp(App, {
+  vscode,
+  bridge,
+  panelId,
+  database: target.database ?? '',
+  table: target.table ?? '',
+  driver: target.driver ?? '',
+  connectionLabel: target.connectionLabel ?? ''
+})
   .use(createPinia())
   .mount('#app');

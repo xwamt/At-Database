@@ -118,6 +118,75 @@ export class RedisClient {
     }
   }
 
+  async xadd(
+    options: RedisConnectOptions,
+    key: string,
+    fields: Record<string, string>,
+    entryId = '*',
+    trim?: { maxlen?: number; approximate?: boolean }
+  ): Promise<string> {
+    const session = await this.connect(options);
+    try {
+      const fieldPairs = Object.entries(fields).flat();
+      if (fieldPairs.length === 0) {
+        throw new Error('At least one field-value pair required for Stream');
+      }
+      const args: (string | number)[] = [];
+      if (trim?.maxlen !== undefined && trim.maxlen > 0) {
+        args.push('MAXLEN');
+        if (trim.approximate) {
+          args.push('~');
+        }
+        args.push(trim.maxlen);
+      }
+      args.push(entryId);
+      args.push(...fieldPairs);
+      const result = await (session.client.xadd as any)(key, ...args);
+      return String(result);
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async xrange(
+    options: RedisConnectOptions,
+    key: string,
+    start = '-',
+    end = '+',
+    count = 100
+  ): Promise<Array<{ id: string; fields: Record<string, string> }>> {
+    const session = await this.connect(options);
+    try {
+      const raw = await session.client.xrange(key, start, end, 'COUNT', count);
+      const { value } = truncateStream(raw as Array<[string, string[]]>);
+      return value;
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async xlen(options: RedisConnectOptions, key: string): Promise<number> {
+    const session = await this.connect(options);
+    try {
+      return await session.client.xlen(key);
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async publish(
+    options: RedisConnectOptions,
+    channel: string,
+    message: string
+  ): Promise<number> {
+    const session = await this.connect(options);
+    try {
+      return await session.client.publish(channel, message);
+    } finally {
+      await this.release(session);
+    }
+  }
+
   private async readKeyValue(
     client: Redis,
     key: string,

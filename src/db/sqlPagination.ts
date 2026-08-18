@@ -16,11 +16,15 @@ export interface RebuildSqlOptions {
   limit?: number;
   sort?: SqlSortOption;
   filter?: SqlFilterOption;
+  customWhere?: string;
+  customOrderBy?: string;
 }
 
 export interface RebuiltSql {
   sql: string;
   params: unknown[];
+  countSql: string;
+  countParams: unknown[];
 }
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -42,38 +46,73 @@ export function rebuildSql(
       .filter((column) => column.length > 0 && IDENTIFIER_RE.test(column))
   );
 
-  const clauses: string[] = [];
-  const params: unknown[] = [];
+  const whereClauses: string[] = [];
+  const whereParams: unknown[] = [];
 
-  if (options.filter) {
+  const customWhere = options.customWhere?.trim();
+  if (customWhere) {
+    const strippedWhere = customWhere.replace(/^WHERE\s+/i, '').trim();
+    if (strippedWhere) {
+      whereClauses.push(`WHERE ${strippedWhere}`);
+    }
+  } else if (options.filter) {
     const filterColumn = normalizeColumn(options.filter.column, allowed, 'filter');
     const filterValue = String(options.filter.value ?? '').trim();
     if (filterValue) {
-      params.push(`%${filterValue.toLowerCase()}%`);
-      clauses.push(
-        `WHERE LOWER(CONCAT('', ${quoteIdentifier(driver, filterColumn)})) LIKE ${placeholder(driver, params.length)}`
+      whereParams.push(`%${filterValue.toLowerCase()}%`);
+      whereClauses.push(
+        `WHERE LOWER(CONCAT('', ${quoteIdentifier(driver, filterColumn)})) LIKE ${placeholder(driver, whereParams.length)}`
       );
     }
   }
 
-  if (options.sort) {
+  const orderClauses: string[] = [];
+  const customOrderBy = options.customOrderBy?.trim();
+  if (customOrderBy) {
+    const strippedOrderBy = customOrderBy.replace(/^ORDER\s+BY\s+/i, '').trim();
+    if (strippedOrderBy) {
+      orderClauses.push(`ORDER BY ${strippedOrderBy}`);
+    }
+  } else if (options.sort) {
     const sortColumn = normalizeColumn(options.sort.column, allowed, 'sort');
     const sortDirection = normalizeSortDirection(options.sort.dir);
-    clauses.push(`ORDER BY ${quoteIdentifier(driver, sortColumn)} ${sortDirection}`);
+    orderClauses.push(`ORDER BY ${quoteIdentifier(driver, sortColumn)} ${sortDirection}`);
   }
 
+  const paginationClauses: string[] = [];
   if (options.limit !== undefined) {
     const limit = normalizeLimit(options.limit);
     const offset = normalizeOffset(options.offset ?? 0);
-    clauses.push(`LIMIT ${limit} OFFSET ${offset}`);
+    paginationClauses.push(`LIMIT ${limit} OFFSET ${offset}`);
   } else if (options.offset !== undefined) {
     throw new Error('Offset requires limit');
   }
 
+  const baseWithWhere = whereClauses.length > 0
+    ? `SELECT * FROM (${normalizedBaseSql}) AS atdb_page ${whereClauses.join(' ')}`
+    : `SELECT * FROM (${normalizedBaseSql}) AS atdb_page`;
+  const countSql = `SELECT COUNT(*) AS total_count FROM (${baseWithWhere}) AS atdb_count`;
+  const sql = `${baseWithWhere} ${orderClauses.join(' ')} ${paginationClauses.join(' ')}`.trim();
+
   return {
-    sql: `SELECT * FROM (${normalizedBaseSql}) AS atdb_page ${clauses.join(' ')}`.trim(),
-    params
+    sql,
+    params: [...whereParams],
+    countSql,
+    countParams: [...whereParams]
   };
+}
+
+export function parseTotalCount(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+  if (typeof value === 'bigint') {
+    return Number(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return undefined;
 }
 
 function normalizeColumn(column: string, allowed: Set<string>, label: 'sort' | 'filter'): string {

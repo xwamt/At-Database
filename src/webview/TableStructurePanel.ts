@@ -6,6 +6,8 @@ import type { DbClient, SupportedDriver } from '../db/DbClient';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
+import { themeBodyClass } from './theme';
+import { getAllWebviewStrings, t } from '../i18n/t';
 
 interface TableStructureMessage {
   type?: string;
@@ -23,7 +25,7 @@ export class TableStructurePanel {
   ): void {
     if (connection.driver === 'redis') {
       void vscode.window.showErrorMessage(
-        'Table structure is not available for Redis connections.'
+        t('This command is only available for SQL connections.')
       );
       return;
     }
@@ -31,7 +33,7 @@ export class TableStructurePanel {
     const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
       'dbTableStructure',
-      `Table Structure: ${table}`,
+      t('Structure: {table}', { table }),
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -41,8 +43,16 @@ export class TableStructurePanel {
     );
 
     registerPanel(panel);
+    const themeClass = themeBodyClass();
 
-    const target = encodeURIComponent(JSON.stringify({ database, table }));
+    const target = encodeURIComponent(
+      JSON.stringify({
+        database,
+        table,
+        driver: connection.driver,
+        connectionLabel: connection.label
+      })
+    );
     panel.webview.html = renderWebviewHtml(
       panel.webview,
       {
@@ -51,7 +61,8 @@ export class TableStructurePanel {
       },
       {
         panelId,
-        bodyAttributes: `data-target="${target}"`
+        bodyAttributes: `class="${themeClass}" data-target="${target}"`,
+        strings: getAllWebviewStrings()
       }
     );
 

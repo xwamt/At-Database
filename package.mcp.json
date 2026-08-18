@@ -1,0 +1,189 @@
+{
+  "name": "at-database-mcp",
+  "displayName": "%atDatabase.displayNameMcp%",
+  "description": "%atDatabase.description%",
+  "version": "0.1.0",
+  "publisher": "local",
+  "icon": "media/at-database-icon.png",
+  "l10n": "./l10n",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:dbManager.connections"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dbManager",
+          "title": "%atDatabase.viewsContainer.title%",
+          "icon": "media/at-database-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "dbManager": [
+        {
+          "id": "dbManager.connections",
+          "name": "%atDatabase.view.connections.name%"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "dbManager.addConnection",
+        "title": "%atDatabase.command.addConnection.title%",
+        "category": "AT Database",
+        "icon": "$(add)"
+      },
+      {
+        "command": "dbManager.editConnection",
+        "title": "%atDatabase.command.editConnection.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.deleteConnection",
+        "title": "%atDatabase.command.deleteConnection.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.newQuery",
+        "title": "%atDatabase.command.newQuery.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.refresh",
+        "title": "%atDatabase.command.refresh.title%",
+        "category": "AT Database",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dbManager.openTable",
+        "title": "%atDatabase.command.openTable.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.showTableStructure",
+        "title": "%atDatabase.command.showTableStructure.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.openRedis",
+        "title": "%atDatabase.command.openRedis.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.showSlowQueries",
+        "title": "%atDatabase.command.showSlowQueries.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.exportCsv",
+        "title": "%atDatabase.command.exportCsv.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.exportSqlDump",
+        "title": "%atDatabase.command.exportSqlDump.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.importCsv",
+        "title": "%atDatabase.command.importCsv.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.compareSchema",
+        "title": "%atDatabase.command.compareSchema.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.installMcpConfig",
+        "title": "%atDatabase.command.installMcpConfig.title%",
+        "category": "AT Database"
+      },
+      {
+        "command": "dbManager.uninstallAtSeriesMcpConfig",
+        "title": "%atDatabase.command.uninstallAtSeriesMcpConfig.title%",
+        "category": "AT Database"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "dbManager.addConnection",
+          "when": "view == dbManager.connections",
+          "group": "navigation"
+        },
+        {
+          "command": "dbManager.refresh",
+          "when": "view == dbManager.connections",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "dbManager.editConnection",
+          "when": "view == dbManager.connections && (viewItem == connection || viewItem == connectionRedis)",
+          "group": "management@1"
+        },
+        {
+          "command": "dbManager.deleteConnection",
+          "when": "view == dbManager.connections && (viewItem == connection || viewItem == connectionRedis)",
+          "group": "management@2"
+        },
+        {
+          "command": "dbManager.newQuery",
+          "when": "view == dbManager.connections && (viewItem == connection || viewItem == database)",
+          "group": "open@1"
+        },
+        {
+          "command": "dbManager.openRedis",
+          "when": "view == dbManager.connections && (viewItem == connectionRedis || viewItem == redisKey || viewItem == redisKeys)",
+          "group": "open@1"
+        },
+        {
+          "command": "dbManager.openTable",
+          "when": "view == dbManager.connections && viewItem == table",
+          "group": "open@1"
+        },
+        {
+          "command": "dbManager.showTableStructure",
+          "when": "view == dbManager.connections && viewItem == table",
+          "group": "open@2"
+        },
+        {
+          "command": "dbManager.showSlowQueries",
+          "when": "view == dbManager.connections && (viewItem == connection || viewItem == database)",
+          "group": "open@3"
+        },
+        {
+          "command": "dbManager.compareSchema",
+          "when": "view == dbManager.connections && (viewItem == connection || viewItem == database)",
+          "group": "open@4"
+        },
+        {
+          "command": "dbManager.exportCsv",
+          "when": "view == dbManager.connections && viewItem == table",
+          "group": "export@1"
+        },
+        {
+          "command": "dbManager.exportSqlDump",
+          "when": "view == dbManager.connections && viewItem == table",
+          "group": "export@2"
+        },
+        {
+          "command": "dbManager.importCsv",
+          "when": "view == dbManager.connections && viewItem == table",
+          "group": "import@1"
+        }
+      ]
+    }
+  }
+}

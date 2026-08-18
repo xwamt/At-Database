@@ -30,6 +30,13 @@ export interface RedisKeyDetailMessage {
   byteLength?: number;
 }
 
+export interface RedisPubSubMessagePayload {
+  channel: string;
+  pattern?: string;
+  message: string;
+  timestamp: number;
+}
+
 export interface RedisErrorMessage {
   panelId: string;
   message: string;
@@ -39,6 +46,7 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
   const panelId = ref('');
   const connectionId = ref('');
   const connectionLabel = ref('');
+  const activeTab = ref<'browser' | 'pubsub'>('browser');
   const pattern = ref('*');
   const keys = ref<string[]>([]);
   const cursor = ref('0');
@@ -46,6 +54,11 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
   const detail = ref<RedisKeyDetailState | null>(null);
   const loading = ref(false);
   const error = ref('');
+
+  // Pub/Sub state
+  const subscribedChannels = ref<string[]>([]);
+  const subscribedPatterns = ref<string[]>([]);
+  const pubSubMessages = ref<RedisPubSubMessagePayload[]>([]);
 
   function initialize(options: {
     panelId: string;
@@ -63,6 +76,9 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     detail.value = null;
     loading.value = false;
     error.value = '';
+    subscribedChannels.value = [];
+    subscribedPatterns.value = [];
+    pubSubMessages.value = [];
   }
 
   function setPattern(nextPattern: string): void {
@@ -137,10 +153,42 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     detail.value = null;
   }
 
+  function addPubSubMessage(msg: RedisPubSubMessagePayload): void {
+    pubSubMessages.value.unshift(msg);
+    if (pubSubMessages.value.length > 500) {
+      pubSubMessages.value.pop();
+    }
+  }
+
+  function clearPubSubMessages(): void {
+    pubSubMessages.value = [];
+  }
+
+  function addSubscribedChannel(channel: string): void {
+    if (!subscribedChannels.value.includes(channel)) {
+      subscribedChannels.value.push(channel);
+    }
+  }
+
+  function removeSubscribedChannel(channel: string): void {
+    subscribedChannels.value = subscribedChannels.value.filter((c) => c !== channel);
+  }
+
+  function addSubscribedPattern(p: string): void {
+    if (!subscribedPatterns.value.includes(p)) {
+      subscribedPatterns.value.push(p);
+    }
+  }
+
+  function removeSubscribedPattern(p: string): void {
+    subscribedPatterns.value = subscribedPatterns.value.filter((entry) => entry !== p);
+  }
+
   return {
     panelId,
     connectionId,
     connectionLabel,
+    activeTab,
     pattern,
     keys,
     cursor,
@@ -148,6 +196,9 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     detail,
     loading,
     error,
+    subscribedChannels,
+    subscribedPatterns,
+    pubSubMessages,
     initialize,
     setPattern,
     startScan,
@@ -156,6 +207,12 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     applyKeyDetail,
     applyError,
     removeKey,
-    clearDetail
+    clearDetail,
+    addPubSubMessage,
+    clearPubSubMessages,
+    addSubscribedChannel,
+    removeSubscribedChannel,
+    addSubscribedPattern,
+    removeSubscribedPattern
   };
 });

@@ -44,9 +44,42 @@ describe('scrollLeftFromThumbPosition', () => {
     expect(scrollLeft).toBeGreaterThan(0);
     expect(scrollLeft).toBeLessThanOrEqual(3600);
   });
+
+  it('handles dragging to left edge and right edge accurately', () => {
+    const trackRect = { left: 100, width: 400 };
+    // thumbWidth = 25% * 400 = 100px. maxThumbLeft = 300px.
+    // Click at left edge with 0 offset:
+    expect(scrollLeftFromThumbPosition(100, trackRect, 25, 0, 3600)).toBe(0);
+    // Drag to middle (thumbLeft = 150px):
+    expect(scrollLeftFromThumbPosition(250, trackRect, 25, 0, 3600)).toBe(1800);
+    // Drag to right edge (thumbLeft = 300px):
+    expect(scrollLeftFromThumbPosition(400, trackRect, 25, 0, 3600)).toBe(3600);
+  });
+
+  it('clamps out of bounds drag positions', () => {
+    const trackRect = { left: 100, width: 400 };
+    expect(scrollLeftFromThumbPosition(50, trackRect, 25, 0, 3600)).toBe(0);
+    expect(scrollLeftFromThumbPosition(600, trackRect, 25, 0, 3600)).toBe(3600);
+  });
+
+  it('returns 0 when maxScrollLeft is 0', () => {
+    const trackRect = { left: 100, width: 400 };
+    expect(scrollLeftFromThumbPosition(250, trackRect, 25, 0, 0)).toBe(0);
+  });
 });
 
 describe('applyHorizontalWheelScroll', () => {
+  it('scrolls horizontally when deltaX is present', () => {
+    const scroller = {
+      scrollLeft: 0,
+      scrollWidth: 2000,
+      clientWidth: 800
+    };
+
+    const nextLeft = applyHorizontalWheelScroll(scroller, 60, 0, false);
+    expect(nextLeft).toBe(60);
+  });
+
   it('scrolls horizontally when shift+wheel is used', () => {
     const scroller = {
       scrollLeft: 0,

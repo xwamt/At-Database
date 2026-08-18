@@ -3,7 +3,9 @@ import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
 import type { ConnectionService } from '../db/ConnectionService';
 import type { RedisClient } from '../db/RedisClient';
+import { RedisPubSubManager } from '../db/RedisPubSubManager';
 import type { RedisValueType } from '../db/redisTypes';
+import { getAllWebviewStrings, t } from '../i18n/t';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
 import { registerPanel } from './panelTracker';
@@ -20,7 +22,14 @@ interface RedisMessage {
   value?: unknown;
   keyType?: unknown;
   seconds?: unknown;
+  fields?: unknown;
+  entryId?: unknown;
+  trim?: unknown;
+  channel?: unknown;
+  message?: unknown;
 }
+
+const pubSubManager = new RedisPubSubManager();
 
 export class RedisBrowserPanel {
   static open(
@@ -36,7 +45,7 @@ export class RedisBrowserPanel {
     } catch (error) {
       if (error instanceof Error && error.message === 'MAX_PANELS') {
         void vscode.window.showWarningMessage(
-          'AT Database supports up to 4 Redis browser panels. Close an existing tab and try again.'
+          t('AT Database supports up to 4 Redis browser panels. Close an existing tab and try again.')
         );
         return;
       }
@@ -45,7 +54,7 @@ export class RedisBrowserPanel {
 
     const panel = vscode.window.createWebviewPanel(
       'dbRedisBrowser',
-      `Redis: ${connection.label}`,
+      t('Redis: {label}', { label: connection.label }),
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -66,7 +75,8 @@ export class RedisBrowserPanel {
       },
       {
         panelId,
-        bodyAttributes: `class="${themeClass}" data-connection-id="${escapeAttr(connection.id)}" data-connection-label="${escapeAttr(connection.label)}"${initialKeyAttr}`
+        bodyAttributes: `class="${themeClass}" data-connection-id="${escapeAttr(connection.id)}" data-connection-label="${escapeAttr(connection.label)}"${initialKeyAttr}`,
+        strings: getAllWebviewStrings()
       }
     );
 
@@ -148,6 +158,95 @@ export class RedisBrowserPanel {
           return;
         }
 
+        if (message.type === 'redisXadd') {
+          const key = String(message.key ?? '');
+          const fields = (message.fields as Record<string, string>) ?? {};
+          const entryId = message.entryId ? String(message.entryId) : '*';
+          const trim = message.trim as { maxlen?: number; approximate?: boolean } | undefined;
+
+          await connectionService.withRedis(connectionId, (options) =>
+            redisClient.xadd(options, key, fields, entryId, trim)
+          );
+
+          const detail = await connectionService.withRedis(connectionId, (options) =>
+            redisClient.getKey(options, key)
+          );
+          panel.webview.postMessage({
+            type: 'redisKeyDetail',
+            panelId,
+            key: detail.key,
+            keyType: detail.type,
+            value: detail.value,
+            ttl: detail.ttl,
+            truncated: detail.truncated,
+            display: detail.display,
+            byteLength: detail.byteLength
+          });
+          return;
+        }
+
+        if (message.type === 'redisPubSubInit') {
+          await connectionService.withRedis(connectionId, async (options) => {
+            await pubSubManager.startSession(panelId, options, (msg) => {
+              panel.webview.postMessage({
+                type: 'redisPubSubMessage',
+                panelId,
+                payload: msg
+              });
+            });
+          });
+          return;
+        }
+
+        if (message.type === 'redisPubSubSubscribe') {
+          const channel = String(message.channel ?? '');
+          if (channel) {
+            await pubSubManager.subscribe(panelId, channel);
+          }
+          return;
+        }
+
+        if (message.type === 'redisPubSubPsubscribe') {
+          const pattern = String(message.pattern ?? '');
+          if (pattern) {
+            await pubSubManager.psubscribe(panelId, pattern);
+          }
+          return;
+        }
+
+        if (message.type === 'redisPubSubUnsubscribe') {
+          const channel = String(message.channel ?? '');
+          if (channel) {
+            await pubSubManager.unsubscribe(panelId, channel);
+          }
+          return;
+        }
+
+        if (message.type === 'redisPubSubPunsubscribe') {
+          const pattern = String(message.pattern ?? '');
+          if (pattern) {
+            await pubSubManager.punsubscribe(panelId, pattern);
+          }
+          return;
+        }
+
+        if (message.type === 'redisPubSubPublish') {
+          const channel = String(message.channel ?? '');
+          const msgPayload = String(message.message ?? '');
+          if (channel) {
+            const receivers = await connectionService.withRedis(connectionId, (options) =>
+              redisClient.publish(options, channel, msgPayload)
+            );
+            panel.webview.postMessage({
+              type: 'redisPubSubPublishResult',
+              panelId,
+              channel,
+              receivers
+            });
+          }
+          return;
+        }
+
         if (message.type === 'redisSetTtl') {
           const key = String(message.key ?? '');
           const seconds = Number(message.seconds);
@@ -180,11 +279,11 @@ export class RedisBrowserPanel {
         if (message.type === 'redisDelete') {
           const key = String(message.key ?? '');
           const confirmed = await vscode.window.showWarningMessage(
-            `Delete Redis key "${key}"?`,
+            t('Delete Redis key "{key}"?', { key }),
             { modal: true },
-            'Delete'
+            t('Delete')
           );
-          if (confirmed !== 'Delete') {
+          if (confirmed !== t('Delete')) {
             return;
           }
 
@@ -200,6 +299,7 @@ export class RedisBrowserPanel {
 
     panel.onDidDispose(() => {
       unregisterRedisPanel(panelId);
+      void pubSubManager.closeSession(panelId);
     });
   }
 }

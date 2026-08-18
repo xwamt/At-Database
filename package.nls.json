@@ -1,0 +1,22 @@
+{
+  "atDatabase.displayName": "AT Database",
+  "atDatabase.displayNameMcp": "AT Database (MCP)",
+  "atDatabase.description": "Daily database client for VS Code — PostgreSQL, MySQL, Redis.",
+  "atDatabase.viewsContainer.title": "AT Database",
+  "atDatabase.view.connections.name": "Connections",
+  "atDatabase.command.addConnection.title": "Add Connection",
+  "atDatabase.command.editConnection.title": "Edit Connection",
+  "atDatabase.command.deleteConnection.title": "Delete Connection",
+  "atDatabase.command.newQuery.title": "New Query",
+  "atDatabase.command.refresh.title": "Refresh",
+  "atDatabase.command.openTable.title": "Open Table",
+  "atDatabase.command.showTableStructure.title": "Show Table Structure",
+  "atDatabase.command.openRedis.title": "Open Redis Browser",
+  "atDatabase.command.showSlowQueries.title": "Show Processlist & Slow Queries",
+  "atDatabase.command.exportCsv.title": "Export to CSV",
+  "atDatabase.command.exportSqlDump.title": "Export SQL Dump",
+  "atDatabase.command.importCsv.title": "Import CSV",
+  "atDatabase.command.compareSchema.title": "Compare Schema (Diff)",
+  "atDatabase.command.installMcpConfig.title": "Install AT Series MCP Configuration",
+  "atDatabase.command.uninstallAtSeriesMcpConfig.title": "Uninstall AT Series MCP Configuration"
+}

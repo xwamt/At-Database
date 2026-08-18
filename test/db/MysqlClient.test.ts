@@ -170,7 +170,8 @@ describe('MysqlClient', () => {
         name: 'id',
         dataType: 'bigint',
         nullable: false,
-        defaultValue: undefined
+        defaultValue: undefined,
+        comment: ''
       }
     ]);
     expect(structure.indexes).toEqual([

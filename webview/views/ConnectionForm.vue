@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue';
 import DriverTabs from '../components/connection/DriverTabs.vue';
-import en from '../i18n/en.json';
+import { t } from '../i18n';
 import { useConnectionFormStore } from '../stores/connectionForm';
 import '../theme/ide-variables.css';
 
@@ -42,12 +42,6 @@ const props = defineProps<{
 }>();
 
 const store = useConnectionFormStore();
-const text = en as Record<string, string>;
-
-function t(key: string): string {
-  return text[key] ?? key;
-}
-
 const isEditMode = computed(() => Boolean(props.initial?.id));
 const title = computed(() =>
   isEditMode.value ? t('connectionForm.titleEdit') : t('connectionForm.titleNew')

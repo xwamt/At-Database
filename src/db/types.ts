@@ -11,12 +11,23 @@ export interface QueryResult {
   totalCount?: number;
 }
 
+export interface TableDetails {
+  engine?: string;
+  tableRows?: number;
+  dataLength?: number;
+  indexLength?: number;
+  collation?: string;
+  createTime?: string;
+  comment?: string;
+}
+
 export interface TableStructure {
   columns: Array<{
     name: string;
     dataType: string;
     nullable: boolean;
     defaultValue?: string;
+    comment?: string;
   }>;
   indexes: Array<{
     name: string;
@@ -31,4 +42,6 @@ export interface TableStructure {
     referencedColumns: string[];
   }>;
   primaryKeyColumns: string[];
+  tableDetails?: TableDetails;
+  ddl?: string;
 }

@@ -8,6 +8,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DbxDataGrid from '../components/dbx/DbxDataGrid.vue';
 import { useQueryWorkspaceStore, type SchemaContext } from '../stores/queryWorkspace';
 import { formatSqlText } from '../utils/sqlFormat';
+import { t } from '../i18n';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
@@ -282,7 +283,7 @@ onMounted(() => {
       return;
     }
     store.running = false;
-    store.statusText = 'Confirmation required';
+    store.statusText = t('queryWorkspace.confirmationRequired');
     confirmRequest.value = {
       requestId: message.requestId,
       sql: String(message.sql ?? ''),
@@ -313,7 +314,7 @@ onMounted(() => {
         rows
       };
     }
-    store.statusText = `Updated ${message.affectedRows ?? 0} row(s)`;
+    store.statusText = t('queryWorkspace.updatedRows', { count: message.affectedRows ?? 0 });
   });
 
   unsubscribeCellError = props.bridge.on('cellError', (payload) => {
@@ -328,7 +329,7 @@ onMounted(() => {
     if (message.requestId) {
       pendingCellEdits.delete(message.requestId);
     }
-    const nextMessage = String(message.message ?? 'Inline edit failed');
+    const nextMessage = String(message.message ?? t('queryWorkspace.inlineEditFailed'));
     store.errorMessage = nextMessage;
     store.statusText = `Error: ${nextMessage}`;
   });
@@ -376,16 +377,18 @@ function inferTableName(sql: string): string {
   <main class="workspace-root dbx-surface">
     <header class="workspace-toolbar dbx-border">
       <button class="dbx-button primary" :disabled="store.running" @click="runQuery">
-        {{ store.running ? 'Running...' : 'Run' }}
+        {{ store.running ? t('queryWorkspace.running') : t('queryWorkspace.run') }}
       </button>
-      <button class="dbx-button" :disabled="store.running" @click="formatSql">Format</button>
+      <button class="dbx-button" :disabled="store.running" @click="formatSql">
+        {{ t('queryWorkspace.format') }}
+      </button>
       <select v-model="selectedHistory" class="history-select" @change="applyHistorySelection">
-        <option value="">SQL history</option>
+        <option value="">{{ t('queryWorkspace.sqlHistory') }}</option>
         <option v-for="entry in [...store.history].reverse()" :key="entry" :value="entry">
           {{ entry }}
         </option>
       </select>
-      <span class="workspace-hint">Mod-Enter to run</span>
+      <span class="workspace-hint">{{ t('queryWorkspace.modEnterHint') }}</span>
       <span class="workspace-status">{{ store.statusText }}</span>
     </header>
 
@@ -410,13 +413,15 @@ function inferTableName(sql: string): string {
     </section>
     <section v-if="confirmRequest" class="confirm-overlay">
       <div class="confirm-modal dbx-border">
-        <h2>Confirm destructive SQL</h2>
-        <p>{{ confirmRequest.reason ?? 'This query may modify or remove data.' }}</p>
+        <h2>{{ t('queryWorkspace.safetyTitle') }}</h2>
+        <p>{{ confirmRequest.reason ?? t('queryWorkspace.confirmDesc') }}</p>
         <pre class="confirm-sql">{{ confirmRequest.sql }}</pre>
         <div class="confirm-actions">
-          <button class="dbx-button" @click="replyDestructiveConfirmation(false)">Cancel</button>
+          <button class="dbx-button" @click="replyDestructiveConfirmation(false)">
+            {{ t('queryWorkspace.cancel') }}
+          </button>
           <button class="dbx-button primary danger" @click="replyDestructiveConfirmation(true)">
-            Run anyway
+            {{ t('queryWorkspace.executeAnyway') }}
           </button>
         </div>
       </div>

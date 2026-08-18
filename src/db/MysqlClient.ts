@@ -174,50 +174,88 @@ export class MysqlClient implements DbClient {
       ...options,
       config: { ...options.config, database }
     });
+    const safeQuery = async (sql: string, params?: unknown[]) => {
+      try {
+        const promise = session.connection.query<RowDataPacket[]>(sql, params);
+        if (promise && typeof promise.then === 'function') {
+          return await promise;
+        }
+        return [[], []] as unknown as [RowDataPacket[], unknown];
+      } catch {
+        return [[], []] as unknown as [RowDataPacket[], unknown];
+      }
+    };
+
     try {
-      const [columnRows, indexRows, foreignKeyRows] = await Promise.all([
-        session.connection.query<RowDataPacket[]>(
-          `SELECT column_name, data_type, is_nullable, column_default
-           FROM information_schema.columns
-           WHERE table_schema = ?
-             AND table_name = ?
-           ORDER BY ordinal_position`,
-          [database, table]
-        ),
-        session.connection.query<RowDataPacket[]>(
-          `SELECT index_name, non_unique, column_name
-           FROM information_schema.statistics
-           WHERE table_schema = ?
-             AND table_name = ?
-           ORDER BY index_name, seq_in_index`,
-          [database, table]
-        ),
-        session.connection.query<RowDataPacket[]>(
-          `SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
-           FROM information_schema.key_column_usage
-           WHERE table_schema = ?
-             AND table_name = ?
-             AND referenced_table_name IS NOT NULL
-           ORDER BY constraint_name, ordinal_position`,
-          [database, table]
-        )
-      ]);
+      const [columnRows] = await safeQuery(
+        `SELECT column_name, data_type, is_nullable, column_default, column_comment
+         FROM information_schema.columns
+         WHERE table_schema = ?
+           AND table_name = ?
+         ORDER BY ordinal_position`,
+        [database, table]
+      );
+      const [indexRows] = await safeQuery(
+        `SELECT index_name, non_unique, column_name
+         FROM information_schema.statistics
+         WHERE table_schema = ?
+           AND table_name = ?
+         ORDER BY index_name, seq_in_index`,
+        [database, table]
+      );
+      const [foreignKeyRows] = await safeQuery(
+        `SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
+         FROM information_schema.key_column_usage
+         WHERE table_schema = ?
+           AND table_name = ?
+           AND referenced_table_name IS NOT NULL
+         ORDER BY constraint_name, ordinal_position`,
+        [database, table]
+      );
+      const tableRows = await safeQuery(
+        `SELECT engine, table_rows, data_length, index_length, table_collation, create_time, table_comment
+         FROM information_schema.tables
+         WHERE table_schema = ?
+           AND table_name = ?
+         LIMIT 1`,
+        [database, table]
+      );
+      const ddlRows = await safeQuery(
+        `SHOW CREATE TABLE \`${database.replace(/`/g, '``')}\`.\`${table.replace(/`/g, '``')}\``
+      );
+
+      const tableMetaRow = Array.isArray(tableRows[0]) && tableRows[0][0] ? tableRows[0][0] : undefined;
+      const ddlRow = Array.isArray(ddlRows[0]) && ddlRows[0][0] ? ddlRows[0][0] : undefined;
+      const ddlText = ddlRow ? String(Object.values(ddlRow)[1] ?? '') : undefined;
 
       return {
-        columns: columnRows[0].map((row) => ({
+        columns: (columnRows ?? []).map((row) => ({
           name: String(rowField(row, 'column_name')),
           dataType: String(rowField(row, 'data_type')),
           nullable: String(rowField(row, 'is_nullable')).toUpperCase() === 'YES',
           defaultValue:
             rowField(row, 'column_default') === null || rowField(row, 'column_default') === undefined
               ? undefined
-              : String(rowField(row, 'column_default'))
+              : String(rowField(row, 'column_default')),
+          comment: String(rowField(row, 'column_comment') ?? '')
         })),
-        indexes: this.groupIndexes(indexRows[0]),
-        foreignKeys: this.groupForeignKeys(foreignKeyRows[0]),
-        primaryKeyColumns: extractMysqlPrimaryKeyColumns(indexRows[0] ?? [], (row, field) =>
+        indexes: this.groupIndexes(indexRows ?? []),
+        foreignKeys: this.groupForeignKeys(foreignKeyRows ?? []),
+        primaryKeyColumns: extractMysqlPrimaryKeyColumns(indexRows ?? [], (row, field) =>
           rowField(row as RowDataPacket, field)
-        )
+        ),
+        tableDetails: tableMetaRow
+          ? {
+              engine: rowField(tableMetaRow, 'engine') ? String(rowField(tableMetaRow, 'engine')) : undefined,
+              tableRows: rowField(tableMetaRow, 'table_rows') !== null ? Number(rowField(tableMetaRow, 'table_rows')) : undefined,
+              dataLength: rowField(tableMetaRow, 'data_length') !== null ? Number(rowField(tableMetaRow, 'data_length')) : undefined,
+              indexLength: rowField(tableMetaRow, 'index_length') !== null ? Number(rowField(tableMetaRow, 'index_length')) : undefined,
+              collation: rowField(tableMetaRow, 'table_collation') ? String(rowField(tableMetaRow, 'table_collation')) : undefined,
+              createTime: rowField(tableMetaRow, 'create_time') ? String(rowField(tableMetaRow, 'create_time')) : undefined,
+              comment: rowField(tableMetaRow, 'table_comment') ? String(rowField(tableMetaRow, 'table_comment')) : undefined
+            }
+          : undefined,
+        ddl: ddlText || undefined
       };
     } finally {
       await this.release(session);
@@ -296,7 +334,7 @@ export class MysqlClient implements DbClient {
     sql: string,
     params: unknown[]
   ): Promise<number | undefined> {
-    if (!sql) {
+    if (!sql || /\bLIMIT\s+\d+/i.test(sql) || /\bOFFSET\s+\d+/i.test(sql)) {
       return undefined;
     }
 

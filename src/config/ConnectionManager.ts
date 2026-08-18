@@ -26,8 +26,9 @@ export class ConnectionManager {
     return parseConnectionConfigList(this.globalState.get<unknown[]>(CONNECTIONS_KEY, []));
   }
 
-  async getConnection(id: string): Promise<ConnectionConfig | undefined> {
-    return (await this.listConnections()).find((c) => c.id === id);
+  async getConnection(idOrLabel: string): Promise<ConnectionConfig | undefined> {
+    const all = await this.listConnections();
+    return all.find((c) => c.id === idOrLabel) ?? all.find((c) => c.label === idOrLabel);
   }
 
   async saveConnection(config: ConnectionConfig, password?: string): Promise<void> {
