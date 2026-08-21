@@ -33,7 +33,7 @@ export function parsePayloadToConfig(
     id: existingId ?? randomUUID(),
     label: String(payload.label ?? ''),
     driver,
-    host: String(payload.host ?? '127.0.0.1'),
+    host: String(payload.host ?? '').trim() || '127.0.0.1',
     port: Number(
       payload.port ?? (driver === 'mysql' ? 3306 : driver === 'redis' ? 6379 : 5432)
     ),

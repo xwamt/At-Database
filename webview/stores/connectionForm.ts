@@ -66,7 +66,7 @@ function createDefaultState(): ConnectionFormState {
   return {
     label: '',
     driver: 'postgresql',
-    host: '127.0.0.1',
+    host: '',
     port: 5432,
     database: 'postgres',
     username: 'postgres',
@@ -107,7 +107,7 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
     const driverDefaults = defaultsByDriver[nextDriver];
     state.label = String(input?.label ?? '');
     state.driver = nextDriver;
-    state.host = String(input?.host ?? '127.0.0.1');
+    state.host = String(input?.host ?? '');
     state.port = Number(input?.port ?? driverDefaults.port);
     state.database = String(input?.database ?? driverDefaults.database);
     state.username = String(input?.username ?? driverDefaults.username);
@@ -131,12 +131,17 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
   }
 
   function payload(): Record<string, unknown> {
+    const hostValue = state.host.trim() || '127.0.0.1';
+    const databaseValue =
+      state.driver === 'redis'
+        ? (state.database.trim() || '0')
+        : state.database.trim();
     const result: Record<string, unknown> = {
       label: state.label,
       driver: state.driver,
-      host: state.host,
+      host: hostValue,
       port: Number(state.port),
-      database: state.database,
+      database: databaseValue,
       username: state.username,
       password: state.password,
       ssl: state.ssl,

@@ -1,7 +1,14 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { buildRedisKeyTree, type RedisKeyTreeNode } from '../utils/redisKeyTree';
 
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream';
+
+export interface RedisDatabaseItem {
+  index: number;
+  name: string;
+  keysCount: number;
+}
 
 export interface RedisKeyDetailState {
   key: string;
@@ -17,6 +24,7 @@ export interface RedisScanResultMessage {
   panelId: string;
   keys: string[];
   cursor: string;
+  database?: string;
 }
 
 export interface RedisKeyDetailMessage {
@@ -42,11 +50,44 @@ export interface RedisErrorMessage {
   message: string;
 }
 
+export interface RedisSlowLogItem {
+  id: number;
+  timestamp: number;
+  durationUs: number;
+  command: string[];
+  clientIp?: string;
+  clientName?: string;
+}
+
+export interface RedisConnectedClientItem {
+  id: string;
+  addr: string;
+  name: string;
+  age: number;
+  idle: number;
+  flags: string;
+  db: string;
+  cmd: string;
+}
+
+export interface RedisCliEntry {
+  id: string;
+  command: string;
+  result: string;
+  durationMs?: number;
+  isError?: boolean;
+  timestamp: number;
+}
+
 export const useRedisBrowserStore = defineStore('redisBrowser', () => {
   const panelId = ref('');
   const connectionId = ref('');
   const connectionLabel = ref('');
-  const activeTab = ref<'browser' | 'pubsub'>('browser');
+  const currentDb = ref('0');
+  const databases = ref<RedisDatabaseItem[]>([]);
+  const activeTab = ref<'browser' | 'pubsub' | 'slowlog' | 'cli'>('browser');
+  const viewMode = ref<'tree' | 'flat'>('tree');
+  const expandedFolders = ref<Set<string>>(new Set());
   const pattern = ref('*');
   const keys = ref<string[]>([]);
   const cursor = ref('0');
@@ -55,20 +96,34 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
   const loading = ref(false);
   const error = ref('');
 
+  const keyTree = computed(() => buildRedisKeyTree(keys.value));
+
   // Pub/Sub state
   const subscribedChannels = ref<string[]>([]);
   const subscribedPatterns = ref<string[]>([]);
   const pubSubMessages = ref<RedisPubSubMessagePayload[]>([]);
 
+  // Slow log state
+  const slowLogs = ref<RedisSlowLogItem[]>([]);
+  const clientList = ref<RedisConnectedClientItem[]>([]);
+  const slowLogLoading = ref(false);
+
+  // CLI state
+  const cliOutputs = ref<RedisCliEntry[]>([]);
+  const cliHistory = ref<string[]>([]);
+  const cliLoading = ref(false);
+
   function initialize(options: {
     panelId: string;
     connectionId: string;
     connectionLabel: string;
+    database?: string;
     pattern?: string;
   }): void {
     panelId.value = options.panelId;
     connectionId.value = options.connectionId;
     connectionLabel.value = options.connectionLabel;
+    currentDb.value = options.database?.trim() || '0';
     pattern.value = options.pattern?.trim() || '*';
     keys.value = [];
     cursor.value = '0';
@@ -76,9 +131,49 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     detail.value = null;
     loading.value = false;
     error.value = '';
+    expandedFolders.value = new Set();
     subscribedChannels.value = [];
     subscribedPatterns.value = [];
     pubSubMessages.value = [];
+    slowLogs.value = [];
+    clientList.value = [];
+    slowLogLoading.value = false;
+    cliOutputs.value = [];
+    cliLoading.value = false;
+  }
+
+  function setDatabase(db: string): void {
+    if (currentDb.value === db) return;
+    currentDb.value = db;
+    keys.value = [];
+    cursor.value = '0';
+    selectedKey.value = '';
+    detail.value = null;
+    expandedFolders.value = new Set();
+  }
+
+  function setDatabases(list: RedisDatabaseItem[]): void {
+    databases.value = list;
+  }
+
+  function toggleFolder(folderPath: string): void {
+    const next = new Set(expandedFolders.value);
+    if (next.has(folderPath)) {
+      next.delete(folderPath);
+    } else {
+      next.add(folderPath);
+    }
+    expandedFolders.value = next;
+  }
+
+  function expandFolder(folderPath: string): void {
+    const next = new Set(expandedFolders.value);
+    next.add(folderPath);
+    expandedFolders.value = next;
+  }
+
+  function isFolderExpanded(folderPath: string): boolean {
+    return expandedFolders.value.has(folderPath);
   }
 
   function setPattern(nextPattern: string): void {
@@ -184,6 +279,28 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     subscribedPatterns.value = subscribedPatterns.value.filter((entry) => entry !== p);
   }
 
+  function setSlowLogsData(logs: RedisSlowLogItem[], clients: RedisConnectedClientItem[]): void {
+    slowLogs.value = logs;
+    clientList.value = clients;
+    slowLogLoading.value = false;
+  }
+
+  function clearSlowLogs(): void {
+    slowLogs.value = [];
+  }
+
+  function addCliOutput(entry: RedisCliEntry): void {
+    cliOutputs.value.push(entry);
+    if (!cliHistory.value.includes(entry.command)) {
+      cliHistory.value.push(entry.command);
+    }
+    cliLoading.value = false;
+  }
+
+  function clearCliOutputs(): void {
+    cliOutputs.value = [];
+  }
+
   return {
     panelId,
     connectionId,
@@ -199,8 +316,24 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     subscribedChannels,
     subscribedPatterns,
     pubSubMessages,
+    slowLogs,
+    clientList,
+    slowLogLoading,
+    cliOutputs,
+    cliHistory,
+    cliLoading,
     initialize,
     setPattern,
+    currentDb,
+    databases,
+    viewMode,
+    expandedFolders,
+    keyTree,
+    setDatabase,
+    setDatabases,
+    toggleFolder,
+    expandFolder,
+    isFolderExpanded,
     startScan,
     applyScanResult,
     startKeyLoad,
@@ -213,6 +346,10 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     addSubscribedChannel,
     removeSubscribedChannel,
     addSubscribedPattern,
-    removeSubscribedPattern
+    removeSubscribedPattern,
+    setSlowLogsData,
+    clearSlowLogs,
+    addCliOutput,
+    clearCliOutputs
   };
 });

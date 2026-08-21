@@ -32,8 +32,8 @@ describe('redisPanelRegistry', () => {
     cleanup([panelId]);
   });
 
-  it('throws MAX_PANELS when registry size exceeds four', () => {
-    const ids = Array.from({ length: 5 }, (_, index) => `redis-panel-${index + 1}`);
+  it('throws MAX_PANELS when registry size exceeds limit', () => {
+    const ids = Array.from({ length: 17 }, (_, index) => `redis-panel-${index + 1}`);
     const connection: ConnectionConfig = {
       id: 'conn-redis-limit',
       label: 'Limit',
@@ -45,11 +45,11 @@ describe('redisPanelRegistry', () => {
       sslAllowInvalidCert: false
     };
 
-    for (const panelId of ids.slice(0, 4)) {
+    for (const panelId of ids.slice(0, 16)) {
       registerRedisPanel(panelId, connection);
     }
 
-    expect(() => registerRedisPanel(ids[4], connection)).toThrowError('MAX_PANELS');
+    expect(() => registerRedisPanel(ids[16], connection)).toThrowError('MAX_PANELS');
 
     cleanup(ids);
   });

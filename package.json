@@ -2,7 +2,7 @@
   "name": "at-database",
   "displayName": "%atDatabase.displayName%",
   "description": "%atDatabase.description%",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "publisher": "local",
   "icon": "media/at-database-icon.png",
@@ -145,7 +145,7 @@
         },
         {
           "command": "dbManager.openRedis",
-          "when": "view == dbManager.connections && (viewItem == connectionRedis || viewItem == redisKey || viewItem == redisKeys)",
+          "when": "view == dbManager.connections && (viewItem == connectionRedis || viewItem == redisKey || viewItem == redisKeys || viewItem == redisDatabase || viewItem == redisFolder)",
           "group": "open@1"
         },
         {

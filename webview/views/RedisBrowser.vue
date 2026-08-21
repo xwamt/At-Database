@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.vue';
+import RedisKeyTreeNodeItem from '../components/redis/RedisKeyTreeNodeItem.vue';
 import {
   useRedisBrowserStore,
   type RedisKeyDetailState,
   type RedisValueType,
-  type RedisPubSubMessagePayload
+  type RedisPubSubMessagePayload,
+  type RedisSlowLogItem,
+  type RedisConnectedClientItem
 } from '../stores/redisBrowser';
 import { t } from '../i18n';
 import '../theme/ide-variables.css';
@@ -28,6 +31,7 @@ const props = defineProps<{
   connectionId: string;
   connectionLabel: string;
   initialKey?: string;
+  initialDatabase?: string;
 }>();
 
 const store = useRedisBrowserStore();
@@ -50,11 +54,101 @@ const publishChannel = ref('');
 const publishMessage = ref('');
 const pubSubStatus = ref('');
 
+// Slow Log state
+const slowLogCount = ref(100);
+
+// CLI state
+const cliInput = ref('');
+const historyIndex = ref(-1);
+const cliOutputContainer = ref<HTMLElement | null>(null);
+
 let unsubscribeScan: (() => void) | null = null;
 let unsubscribeDetail: (() => void) | null = null;
+let unsubscribeDatabases: (() => void) | null = null;
+let unsubscribeNavigate: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
 let unsubscribePubSubMessage: (() => void) | null = null;
 let unsubscribePublishResult: (() => void) | null = null;
+let unsubscribeSlowLogs: (() => void) | null = null;
+let unsubscribeCliResult: (() => void) | null = null;
+
+function fetchSlowLogs(count?: number): void {
+  store.slowLogLoading = true;
+  props.vscode.postMessage({
+    type: 'redisGetSlowLogs',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    count: count ?? slowLogCount.value,
+    database: store.currentDb
+  });
+}
+
+function resetSlowLogs(): void {
+  store.slowLogLoading = true;
+  props.vscode.postMessage({
+    type: 'redisResetSlowLogs',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    database: store.currentDb
+  });
+}
+
+function formatDurationUs(us: number): string {
+  if (us < 1000) {
+    return `${us} µs`;
+  }
+  return `${(us / 1000).toFixed(2)} ms`;
+}
+
+function formatSlowLogTimestamp(ts: number): string {
+  return new Date(ts).toLocaleTimeString();
+}
+
+function executeCli(rawCmd?: string): void {
+  const cmd = (rawCmd ?? cliInput.value).trim();
+  if (!cmd) return;
+
+  store.cliLoading = true;
+  props.vscode.postMessage({
+    type: 'redisExecuteCli',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    command: cmd,
+    database: store.currentDb
+  });
+
+  cliInput.value = '';
+  historyIndex.value = -1;
+
+  setTimeout(() => {
+    if (cliOutputContainer.value) {
+      cliOutputContainer.value.scrollTop = cliOutputContainer.value.scrollHeight;
+    }
+  }, 100);
+}
+
+function onCliKeyDown(e: KeyboardEvent): void {
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (store.cliHistory.length === 0) return;
+    if (historyIndex.value === -1) {
+      historyIndex.value = store.cliHistory.length - 1;
+    } else if (historyIndex.value > 0) {
+      historyIndex.value--;
+    }
+    cliInput.value = store.cliHistory[historyIndex.value] ?? '';
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (historyIndex.value === -1) return;
+    if (historyIndex.value < store.cliHistory.length - 1) {
+      historyIndex.value++;
+      cliInput.value = store.cliHistory[historyIndex.value] ?? '';
+    } else {
+      historyIndex.value = -1;
+      cliInput.value = '';
+    }
+  }
+}
 
 const hasMoreKeys = computed(() => store.cursor !== '0');
 const canEdit = computed(
@@ -188,6 +282,7 @@ function scanKeys(reset: boolean): void {
     type: 'redisScan',
     panelId: props.panelId,
     connectionId: props.connectionId,
+    database: store.currentDb,
     pattern: store.pattern,
     cursor: reset ? '0' : store.cursor
   });
@@ -199,6 +294,7 @@ function selectKey(key: string): void {
     type: 'redisGet',
     panelId: props.panelId,
     connectionId: props.connectionId,
+    database: store.currentDb,
     key
   });
 }
@@ -207,6 +303,13 @@ function reloadCurrentKey(): void {
   if (store.selectedKey) {
     selectKey(store.selectedKey);
   }
+}
+
+function onDatabaseChange(event: Event): void {
+  const select = event.target as HTMLSelectElement;
+  store.setDatabase(select.value);
+  props.bridge.setState({ database: store.currentDb, pattern: store.pattern });
+  scanKeys(true);
 }
 
 function saveValue(): void {
@@ -228,6 +331,7 @@ function saveValue(): void {
     type: 'redisSet',
     panelId: props.panelId,
     connectionId: props.connectionId,
+    database: store.currentDb,
     key: detail.key,
     keyType: detail.keyType,
     value: payloadValue
@@ -250,6 +354,7 @@ function applyTtl(): void {
     type: 'redisSetTtl',
     panelId: props.panelId,
     connectionId: props.connectionId,
+    database: store.currentDb,
     key: detail.key,
     seconds
   });
@@ -266,6 +371,7 @@ function deleteCurrentKey(): void {
     type: 'redisDelete',
     panelId: props.panelId,
     connectionId: props.connectionId,
+    database: store.currentDb,
     key: detail.key
   });
   store.removeKey(detail.key);
@@ -273,7 +379,7 @@ function deleteCurrentKey(): void {
 
 function onPatternSubmit(): void {
   store.setPattern(patternInput.value.trim() || '*');
-  props.bridge.setState({ pattern: store.pattern });
+  props.bridge.setState({ database: store.currentDb, pattern: store.pattern });
   scanKeys(true);
 }
 
@@ -314,6 +420,7 @@ function submitXadd(): void {
     type: 'redisXadd',
     panelId: props.panelId,
     connectionId: props.connectionId,
+    database: store.currentDb,
     key: detail.key,
     fields: record,
     entryId: xaddEntryId.value.trim() || '*',
@@ -458,11 +565,18 @@ function formatStreamFields(fields: Record<string, string>): string {
 }
 
 onMounted(() => {
-  const persisted = props.bridge.getState<{ pattern?: string }>();
+  const persisted = props.bridge.getState<{ pattern?: string; database?: string }>();
+  const initialDatabase =
+    persisted?.database ||
+    props.initialDatabase ||
+    document.body.getAttribute('data-initial-database') ||
+    '0';
+
   store.initialize({
     panelId: props.panelId,
     connectionId: props.connectionId,
     connectionLabel: props.connectionLabel,
+    database: initialDatabase,
     pattern: persisted?.pattern ?? '*'
   });
   patternInput.value = store.pattern;
@@ -472,6 +586,24 @@ onMounted(() => {
     type: 'redisPubSubInit',
     panelId: props.panelId,
     connectionId: props.connectionId
+  });
+
+  // Request all databases list
+  props.vscode.postMessage({
+    type: 'redisGetDatabases',
+    panelId: props.panelId,
+    connectionId: props.connectionId
+  });
+
+  unsubscribeDatabases = props.bridge.on('redisDatabasesResult', (payload) => {
+    const message = payload as {
+      panelId?: string;
+      databases?: Array<{ index: number; name: string; keysCount: number }>;
+    };
+    if (!message.panelId || message.panelId !== props.panelId || !message.databases) {
+      return;
+    }
+    store.setDatabases(message.databases);
   });
 
   unsubscribeScan = props.bridge.on('redisScanResult', (payload) => {
@@ -531,6 +663,17 @@ onMounted(() => {
     }, 3000);
   });
 
+  unsubscribeNavigate = props.bridge.on('redisNavigate', (payload) => {
+    const message = payload as { panelId?: string; database?: string; key?: string };
+    if (message.database !== undefined && message.database !== store.currentDb) {
+      store.setDatabase(message.database);
+      scanKeys(true);
+    }
+    if (message.key) {
+      selectKey(message.key);
+    }
+  });
+
   unsubscribeError = props.bridge.on('redisError', (payload) => {
     const message = payload as { panelId?: string; message?: string };
     if (!message.panelId) {
@@ -540,6 +683,44 @@ onMounted(() => {
       panelId: message.panelId,
       message: String(message.message ?? 'Unknown error')
     });
+  });
+
+  unsubscribeSlowLogs = props.bridge.on('redisSlowLogsResult', (payload) => {
+    const message = payload as {
+      panelId?: string;
+      slowLogs?: RedisSlowLogItem[];
+      clientList?: RedisConnectedClientItem[];
+    };
+    if (!message.panelId || message.panelId !== props.panelId) {
+      return;
+    }
+    store.setSlowLogsData(message.slowLogs ?? [], message.clientList ?? []);
+  });
+
+  unsubscribeCliResult = props.bridge.on('redisCliResult', (payload) => {
+    const message = payload as {
+      panelId?: string;
+      command?: string;
+      result?: string;
+      durationMs?: number;
+      isError?: boolean;
+    };
+    if (!message.panelId || message.panelId !== props.panelId || !message.command) {
+      return;
+    }
+    store.addCliOutput({
+      id: String(Date.now() + Math.random()),
+      command: message.command,
+      result: message.result ?? '',
+      durationMs: message.durationMs,
+      isError: Boolean(message.isError),
+      timestamp: Date.now()
+    });
+    setTimeout(() => {
+      if (cliOutputContainer.value) {
+        cliOutputContainer.value.scrollTop = cliOutputContainer.value.scrollHeight;
+      }
+    }, 50);
   });
 
   scanKeys(true);
@@ -552,10 +733,23 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeScan?.();
   unsubscribeDetail?.();
+  unsubscribeDatabases?.();
+  unsubscribeNavigate?.();
   unsubscribeError?.();
   unsubscribePubSubMessage?.();
   unsubscribePublishResult?.();
+  unsubscribeSlowLogs?.();
+  unsubscribeCliResult?.();
 });
+
+watch(
+  () => store.activeTab,
+  (tab) => {
+    if (tab === 'slowlog' && store.slowLogs.length === 0) {
+      fetchSlowLogs();
+    }
+  }
+);
 
 watch(
   () => store.detail,
@@ -587,22 +781,36 @@ watch(
 <template>
   <main class="redis-root dbx-surface">
     <!-- Top Mode Tab Bar -->
-    <header class="redis-top-nav dbx-border">
-      <div class="tab-group">
+    <header class="redis-top-nav dbx-border">      <div class="tab-group">
         <button
           class="nav-tab"
           :class="{ active: store.activeTab === 'browser' }"
           @click="store.activeTab = 'browser'"
         >
-          {{ t('Key Browser') }}
+          {{ t('redisBrowser.keyBrowser') }}
         </button>
         <button
           class="nav-tab"
           :class="{ active: store.activeTab === 'pubsub' }"
           @click="store.activeTab = 'pubsub'"
         >
-          {{ t('Pub/Sub Live Console') }}
+          {{ t('redisBrowser.pubSubConsole') }}
           <span v-if="store.pubSubMessages.length" class="badge">{{ store.pubSubMessages.length }}</span>
+        </button>
+        <button
+          class="nav-tab"
+          :class="{ active: store.activeTab === 'slowlog' }"
+          @click="store.activeTab = 'slowlog'"
+        >
+          {{ t('redisBrowser.slowLog') }}
+          <span v-if="store.slowLogs.length" class="badge">{{ store.slowLogs.length }}</span>
+        </button>
+        <button
+          class="nav-tab"
+          :class="{ active: store.activeTab === 'cli' }"
+          @click="store.activeTab = 'cli'"
+        >
+          {{ t('redisBrowser.cli') }}
         </button>
       </div>
       <div class="header-spacer"></div>
@@ -611,113 +819,69 @@ watch(
 
     <!-- Key Browser Mode -->
     <template v-if="store.activeTab === 'browser'">
-      <header class="redis-header dbx-border">
-        <form class="pattern-inline" @submit.prevent="onPatternSubmit">
-          <label class="pattern-label" for="redis-pattern">{{ t('Filter') }}</label>
-          <input
-            id="redis-pattern"
-            v-model="patternInput"
-            type="text"
-            class="pattern-input"
-            :placeholder="t('redisBrowser.searchPlaceholder')"
-          />
-          <button type="submit" class="dbx-button">{{ t('redisBrowser.refresh') }}</button>
-        </form>
-      </header>
+      <section class="detail-panel">
+        <header v-if="store.detail" class="detail-toolbar dbx-border">
+          <span class="detail-type-badge">{{ store.detail.keyType }}</span>
+          <span class="detail-key-title">{{ store.detail.key }}</span>
+          <span class="detail-ttl-label">{{ t('TTL') }}: {{ ttlDisplay }}</span>
 
-      <section class="redis-split">
-        <aside class="keys-panel dbx-border">
-          <div class="keys-list">
-            <button
-              v-for="key in store.keys"
-              :key="key"
-              class="key-item"
-              :class="{ selected: store.selectedKey === key }"
-              type="button"
-              @click="selectKey(key)"
-            >
-              {{ key }}
-            </button>
-            <p v-if="store.keys.length === 0 && !store.loading" class="keys-empty">
-              {{ t('redisBrowser.noKeysFound') }}
-            </p>
-          </div>
-          <div class="keys-footer dbx-border">
-            <button
-              v-if="hasMoreKeys"
-              class="dbx-button"
-              type="button"
-              :disabled="store.loading"
-              @click="scanKeys(false)"
-            >
-              {{ store.loading ? t('Loading...') : t('Load more') }}
-            </button>
-          </div>
-        </aside>
+          <form class="ttl-inline" @submit.prevent="applyTtl">
+            <input
+              v-model="editTtlSeconds"
+              type="number"
+              min="0"
+              placeholder="TTL (s)"
+              class="ttl-input"
+            />
+            <button type="submit" class="dbx-button">{{ t('Set') }}</button>
+          </form>
 
-        <section class="detail-panel">
-          <header v-if="store.detail" class="detail-toolbar dbx-border">
-            <span class="detail-type-badge">{{ store.detail.keyType }}</span>
-            <span class="detail-key-title">{{ store.detail.key }}</span>
-            <span class="detail-ttl-label">{{ t('TTL') }}: {{ ttlDisplay }}</span>
+          <button
+            v-if="store.detail.keyType === 'stream'"
+            class="dbx-button primary"
+            type="button"
+            @click="showXaddModal = true"
+          >
+            {{ t('Append Stream Entry (XADD)') }}
+          </button>
 
-            <form class="ttl-inline" @submit.prevent="applyTtl">
-              <input
-                v-model="editTtlSeconds"
-                type="number"
-                min="0"
-                placeholder="TTL (s)"
-                class="ttl-input"
-              />
-              <button type="submit" class="dbx-button">{{ t('Set') }}</button>
-            </form>
+          <button
+            v-if="canEdit"
+            class="dbx-button primary"
+            type="button"
+            @click="saveValue"
+          >
+            {{ t('redisBrowser.save') }}
+          </button>
 
-            <button
-              v-if="store.detail.keyType === 'stream'"
-              class="dbx-button primary"
-              type="button"
-              @click="showXaddModal = true"
-            >
-              {{ t('Append Stream Entry (XADD)') }}
-            </button>
+          <button class="dbx-button destructive" type="button" @click="deleteCurrentKey">
+            {{ t('redisBrowser.deleteKey') }}
+          </button>
+        </header>
 
-            <button
-              v-if="canEdit"
-              class="dbx-button primary"
-              type="button"
-              @click="saveValue"
-            >
-              {{ t('redisBrowser.save') }}
-            </button>
+        <p v-if="showTruncatedWarning" class="truncated-warning">
+          {{ t('Value truncated at 256KB threshold.') }}
+        </p>
 
-            <button class="dbx-button destructive" type="button" @click="deleteCurrentKey">
-              {{ t('redisBrowser.deleteKey') }}
-            </button>
-          </header>
+        <DbxDataGrid
+          v-if="usesDataGrid && gridResult"
+          class="redis-value-grid"
+          :result="gridResult"
+          :editable="gridEditable"
+          context="results"
+          @reload="reloadCurrentKey"
+        />
 
-          <p v-if="showTruncatedWarning" class="truncated-warning">
-            {{ t('Value truncated at 256KB threshold.') }}
-          </p>
+        <textarea
+          v-else-if="store.detail?.keyType === 'string'"
+          v-model="editStringValue"
+          class="value-textarea"
+        ></textarea>
 
-          <DbxDataGrid
-            v-if="usesDataGrid && gridResult"
-            class="redis-value-grid"
-            :result="gridResult"
-            :editable="gridEditable"
-            context="results"
-            @reload="reloadCurrentKey"
-          />
-
-          <textarea
-            v-else-if="store.detail?.keyType === 'string'"
-            v-model="editStringValue"
-            class="value-textarea"
-          ></textarea>
-
-          <div v-else-if="!store.detail" class="detail-state">
-            {{ t('Select a key to view value') }}
-          </div>
-        </section>
+        <div v-else-if="!store.detail" class="detail-empty-placeholder">
+          <div class="empty-icon">🔑</div>
+          <p class="empty-text">{{ t('redisBrowser.selectKey') }}</p>
+        </div>
       </section>
     </template>
 
@@ -751,15 +915,20 @@ watch(
             </button>
           </div>
           <div class="header-spacer"></div>
-          <button class="dbx-button" type="button" @click="store.clearPubSubMessages">
+          <button
+            class="dbx-button"
+            type="button"
+            :disabled="store.pubSubMessages.length === 0"
+            @click="store.clearPubSubMessages()"
+          >
             {{ t('Clear Messages') }}
           </button>
         </header>
 
         <!-- Active Subscriptions Tags -->
-        <div class="sub-tags dbx-border">
-          <span class="tags-label">{{ t('Active Subscriptions') }}:</span>
-          <span v-for="c in store.subscribedChannels" :key="c" class="sub-tag">
+        <div class="sub-tags">
+          <span class="sub-tags-label">{{ t('Active Subscriptions') }}:</span>
+          <span v-for="c in store.subscribedChannels" :key="c" class="sub-tag channel">
             {{ c }}
             <button class="tag-close" @click="unsubscribeChannel(c)">&times;</button>
           </span>
@@ -824,6 +993,193 @@ watch(
       </div>
     </template>
 
+    <!-- Slow Log Mode -->
+    <template v-else-if="store.activeTab === 'slowlog'">
+      <div class="slowlog-container">
+        <header class="slowlog-toolbar dbx-border">
+          <button
+            class="dbx-button primary"
+            type="button"
+            :disabled="store.slowLogLoading"
+            @click="fetchSlowLogs()"
+          >
+            {{ store.slowLogLoading ? t('redisBrowser.loadingSlowLogs') : t('Refresh') }}
+          </button>
+
+          <button
+            class="dbx-button destructive"
+            type="button"
+            :disabled="store.slowLogLoading || store.slowLogs.length === 0"
+            @click="resetSlowLogs"
+          >
+            {{ t('redisBrowser.resetSlowLog') }}
+          </button>
+
+          <div class="header-spacer"></div>
+
+          <div class="count-selector">
+            <label>{{ t('redisBrowser.maxEntries') }}:</label>
+            <select v-model="slowLogCount" class="dbx-input select-count" @change="fetchSlowLogs(slowLogCount)">
+              <option :value="25">25</option>
+              <option :value="50">50</option>
+              <option :value="100">100</option>
+              <option :value="500">500</option>
+            </select>
+          </div>
+        </header>
+
+        <div class="slowlog-content">
+          <div class="slowlog-table-wrap">
+            <table class="slowlog-table">
+              <thead>
+                <tr>
+                  <th style="width: 80px;"># ID</th>
+                  <th style="width: 130px;">{{ t('Time') }}</th>
+                  <th style="width: 120px;">{{ t('redisBrowser.executionTime') }}</th>
+                  <th>{{ t('redisBrowser.command') }}</th>
+                  <th style="width: 180px;">{{ t('redisBrowser.client') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="log in store.slowLogs" :key="log.id">
+                  <td class="mono-cell text-muted">{{ log.id }}</td>
+                  <td class="mono-cell">{{ formatSlowLogTimestamp(log.timestamp) }}</td>
+                  <td>
+                    <span
+                      class="duration-badge"
+                      :class="{
+                        warning: log.durationUs >= 10000 && log.durationUs < 50000,
+                        danger: log.durationUs >= 50000
+                      }"
+                    >
+                      {{ formatDurationUs(log.durationUs) }}
+                    </span>
+                  </td>
+                  <td class="mono-cell cmd-cell">
+                    <code>{{ log.command.join(' ') }}</code>
+                  </td>
+                  <td class="mono-cell text-muted">
+                    {{ log.clientIp || '-' }}
+                    <span v-if="log.clientName" class="client-name">({{ log.clientName }})</span>
+                  </td>
+                </tr>
+                <tr v-if="store.slowLogs.length === 0">
+                  <td colspan="5" class="empty-feed-cell">
+                    {{ store.slowLogLoading ? t('redisBrowser.loadingSlowLogs') : t('redisBrowser.noSlowLogs') }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Connected Clients Section -->
+          <div v-if="store.clientList.length > 0" class="clients-section dbx-border">
+            <div class="clients-header">
+              <span class="clients-title">{{ t('redisBrowser.connectedClients') }} ({{ store.clientList.length }})</span>
+            </div>
+            <div class="clients-table-wrap">
+              <table class="clients-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>{{ t('redisBrowser.clientAddr') }}</th>
+                    <th>DB</th>
+                    <th>{{ t('redisBrowser.clientCmd') }}</th>
+                    <th>{{ t('redisBrowser.ageSec') }}</th>
+                    <th>{{ t('redisBrowser.idleSec') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="client in store.clientList" :key="client.id">
+                    <td class="mono-cell">{{ client.id }}</td>
+                    <td class="mono-cell font-bold">{{ client.addr }}</td>
+                    <td class="mono-cell">db{{ client.db }}</td>
+                    <td class="mono-cell cmd-cell"><code>{{ client.cmd }}</code></td>
+                    <td class="mono-cell">{{ client.age }}</td>
+                    <td class="mono-cell">{{ client.idle }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- Command Line Mode -->
+    <template v-else-if="store.activeTab === 'cli'">
+      <div class="cli-container">
+        <!-- Quick command pills & clear bar -->
+        <header class="cli-toolbar dbx-border">
+          <span class="cli-label">{{ t('redisBrowser.quickCommands') }}:</span>
+          <div class="quick-pills">
+            <button
+              v-for="cmd in ['PING', 'INFO', 'DBSIZE', 'CLIENT LIST', 'SLOWLOG GET 10', 'CONFIG GET *']"
+              :key="cmd"
+              class="quick-pill"
+              type="button"
+              @click="executeCli(cmd)"
+            >
+              {{ cmd }}
+            </button>
+          </div>
+          <div class="header-spacer"></div>
+          <button
+            class="dbx-button"
+            type="button"
+            :disabled="store.cliOutputs.length === 0"
+            @click="store.clearCliOutputs()"
+          >
+            {{ t('redisBrowser.clearOutput') }}
+          </button>
+        </header>
+
+        <!-- Terminal Output Area -->
+        <div ref="cliOutputContainer" class="cli-output-wrap">
+          <div v-if="store.cliOutputs.length === 0" class="cli-welcome">
+            <p class="welcome-title">Redis CLI Console</p>
+            <p class="welcome-desc">{{ t('redisBrowser.cliWelcome') }}</p>
+            <p class="welcome-hint">{{ t('redisBrowser.cliHint') }}</p>
+          </div>
+
+          <div v-for="item in store.cliOutputs" :key="item.id" class="cli-entry">
+            <div class="cli-prompt-line">
+              <span class="cli-timestamp">[{{ formatPubSubTime(item.timestamp) }}]</span>
+              <span class="cli-prompt-host">{{ props.connectionLabel || 'redis' }}[db{{ store.currentDb }}]&gt;</span>
+              <span class="cli-command-text">{{ item.command }}</span>
+              <span v-if="item.durationMs !== undefined" class="cli-duration">({{ item.durationMs }}ms)</span>
+            </div>
+            <pre class="cli-result-block" :class="{ error: item.isError }">{{ item.result }}</pre>
+          </div>
+        </div>
+
+        <!-- Terminal Input Bar -->
+        <footer class="cli-input-bar dbx-border">
+          <div class="cli-input-wrapper">
+            <span class="cli-input-prefix">{{ props.connectionLabel || 'redis' }}[db{{ store.currentDb }}]&gt;</span>
+            <input
+              v-model="cliInput"
+              type="text"
+              class="cli-terminal-input"
+              :placeholder="t('redisBrowser.cliPlaceholder')"
+              :disabled="store.cliLoading"
+              autofocus
+              @keydown="onCliKeyDown"
+              @keydown.enter.prevent="executeCli()"
+            />
+            <button
+              class="dbx-button primary cli-send-btn"
+              type="button"
+              :disabled="store.cliLoading || !cliInput.trim()"
+              @click="executeCli()"
+            >
+              {{ store.cliLoading ? t('redisBrowser.running') : t('redisBrowser.run') }}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </template>
+
     <!-- XADD Stream Entry Dialog Modal -->
     <div v-if="showXaddModal" class="modal-overlay" @click.self="showXaddModal = false">
       <div class="modal-card dbx-surface dbx-border">
@@ -866,8 +1222,9 @@ watch(
 .redis-root {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
+  max-width: 100%;
   box-sizing: border-box;
   overflow: hidden;
   background: var(--background);
@@ -880,8 +1237,12 @@ watch(
   gap: 12px;
   height: 38px;
   padding: 0 12px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--background) 90%, transparent);
+  flex-shrink: 0;
 }
 
 .tab-group {
@@ -932,6 +1293,57 @@ watch(
   background: color-mix(in srgb, var(--background) 80%, transparent);
   flex-shrink: 0;
   font-size: 12px;
+}
+
+.db-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.db-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.db-select {
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 12px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.view-mode-toggle {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.view-mode-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 13px;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: all 0.15s ease;
+}
+
+.view-mode-btn:hover {
+  opacity: 1;
+  background: var(--secondary);
+}
+
+.view-mode-btn.active {
+  opacity: 1;
+  background: var(--secondary);
+  border-color: var(--border);
 }
 
 .header-spacer {
@@ -1027,6 +1439,7 @@ watch(
 .detail-panel {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
@@ -1051,9 +1464,25 @@ watch(
   color: var(--muted-foreground);
 }
 
-.detail-state {
-  padding: 16px;
-  font-size: 12px;
+.detail-empty-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.empty-icon {
+  font-size: 36px;
+  opacity: 0.7;
+}
+
+.empty-text {
+  margin: 0;
+  font-size: 13px;
   color: var(--muted-foreground);
 }
 
@@ -1282,5 +1711,293 @@ watch(
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Slow Log Layout */
+.slowlog-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.slowlog-toolbar,
+.cli-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 85%, transparent);
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.count-selector {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.select-count {
+  height: 24px;
+  padding: 0 4px;
+}
+
+.slowlog-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.slowlog-table-wrap {
+  flex: 1;
+  min-height: 200px;
+  overflow: auto;
+}
+
+.slowlog-table,
+.clients-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.slowlog-table th,
+.slowlog-table td,
+.clients-table th,
+.clients-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.slowlog-table th,
+.clients-table th {
+  background: color-mix(in srgb, var(--background) 85%, transparent);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.duration-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+  color: var(--foreground);
+}
+
+.duration-badge.warning {
+  background: color-mix(in srgb, #cca700 20%, transparent);
+  color: #cca700;
+  font-weight: 600;
+}
+
+.duration-badge.danger {
+  background: color-mix(in srgb, var(--destructive) 20%, transparent);
+  color: var(--destructive);
+  font-weight: 600;
+}
+
+.cmd-cell code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.client-name {
+  color: var(--muted-foreground);
+  margin-left: 4px;
+}
+
+.clients-section {
+  border-top: 2px solid var(--border);
+  background: var(--background);
+}
+
+.clients-header {
+  padding: 8px 12px;
+  font-weight: 600;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--background) 90%, transparent);
+}
+
+.clients-table-wrap {
+  max-height: 220px;
+  overflow: auto;
+}
+
+/* CLI Terminal Layout */
+.cli-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--background);
+}
+
+.cli-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.quick-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-pill {
+  background: var(--secondary);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 2px 10px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.quick-pill:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.cli-output-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cli-welcome {
+  padding: 24px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+
+.welcome-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--foreground);
+  margin: 0 0 6px;
+}
+
+.welcome-desc {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.welcome-hint {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.cli-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cli-prompt-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.cli-prompt-host {
+  color: var(--primary, #007acc);
+  font-weight: 600;
+}
+
+.cli-command-text {
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.cli-duration {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.cli-result-block {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--secondary) 60%, transparent);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.45;
+}
+
+.cli-result-block.error {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+
+.cli-input-bar {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 90%, transparent);
+}
+
+.cli-input-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+.cli-input-prefix {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary, #007acc);
+  user-select: none;
+}
+
+.cli-terminal-input {
+  flex: 1;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  outline: none;
+}
+
+.cli-send-btn {
+  height: 26px;
+  padding: 0 12px;
 }
 </style>

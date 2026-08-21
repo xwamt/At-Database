@@ -66,14 +66,53 @@ export class TableTreeItem extends vscode.TreeItem {
   }
 }
 
+export class RedisDatabaseTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly connectionId: string,
+    public readonly databaseIndex: number,
+    public readonly keysCount = 0
+  ) {
+    const dbName = `db${databaseIndex}`;
+    super(
+      dbName,
+      keysCount > 0
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None
+    );
+    this.contextValue = 'redisDatabase';
+    this.id = `redis-db:${connectionId}:${databaseIndex}`;
+    this.description = `(${keysCount})`;
+    this.tooltip = `${dbName} (${keysCount} keys)`;
+    this.iconPath = new vscode.ThemeIcon('database');
+  }
+}
+
+export class RedisNamespaceFolderTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly connectionId: string,
+    public readonly databaseIndex: number,
+    public readonly folderName: string,
+    public readonly fullPath: string,
+    public readonly keysCount: number
+  ) {
+    super(folderName, vscode.TreeItemCollapsibleState.Collapsed);
+    this.contextValue = 'redisFolder';
+    this.id = `redis-folder:${connectionId}:${databaseIndex}:${fullPath}`;
+    this.description = `(${keysCount})`;
+    this.tooltip = `${fullPath} (${keysCount} keys)`;
+    this.iconPath = new vscode.ThemeIcon('folder');
+  }
+}
+
 export class RedisKeysFolder extends vscode.TreeItem {
   constructor(
     public readonly connectionId: string,
+    public readonly databaseIndex = 0,
     public readonly pattern = '*'
   ) {
     super(t('Keys ({pattern})', { pattern }), vscode.TreeItemCollapsibleState.Collapsed);
     this.contextValue = 'redisKeys';
-    this.id = `redis-keys:${connectionId}`;
+    this.id = `redis-keys:${connectionId}:${databaseIndex}`;
     this.iconPath = new vscode.ThemeIcon('folder');
   }
 
@@ -93,11 +132,14 @@ export class RedisKeysFolder extends vscode.TreeItem {
 export class RedisKeyTreeItem extends vscode.TreeItem {
   constructor(
     public readonly connectionId: string,
-    public readonly key: string
+    public readonly databaseIndex: number | string,
+    public readonly key: string,
+    displayName?: string
   ) {
-    super(key, vscode.TreeItemCollapsibleState.None);
+    super(displayName ?? key, vscode.TreeItemCollapsibleState.None);
     this.contextValue = 'redisKey';
-    this.id = `redis-key:${connectionId}:${key}`;
+    this.id = `redis-key:${connectionId}:${databaseIndex}:${key}`;
+    this.tooltip = key;
     this.iconPath = new vscode.ThemeIcon('key');
     this.command = {
       command: 'dbManager.openRedis',

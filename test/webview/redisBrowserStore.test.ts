@@ -118,4 +118,111 @@ describe('redisBrowser store', () => {
     store.clearPubSubMessages();
     expect(store.pubSubMessages).toEqual([]);
   });
+
+  it('switches database and computes keyTree', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({
+      panelId: 'panel-multi-db',
+      connectionId: 'c1',
+      connectionLabel: 'Redis',
+      database: '0'
+    });
+
+    expect(store.currentDb).toBe('0');
+    store.setDatabases([
+      { index: 0, name: 'db0', keysCount: 307 },
+      { index: 1, name: 'db1', keysCount: 0 }
+    ]);
+    expect(store.databases).toHaveLength(2);
+
+    store.applyScanResult({
+      panelId: 'panel-multi-db',
+      keys: ['login_tokens:user:1', 'login_tokens:user:2', 'sys_dict:type'],
+      cursor: '0'
+    });
+
+    expect(store.keyTree.length).toBe(2);
+    expect(store.keyTree[0].name).toBe('login_tokens');
+    expect(store.keyTree[0].keyCount).toBe(2);
+
+    store.toggleFolder('login_tokens');
+    expect(store.isFolderExpanded('login_tokens')).toBe(true);
+    store.toggleFolder('login_tokens');
+    expect(store.isFolderExpanded('login_tokens')).toBe(false);
+
+    store.setDatabase('1');
+    expect(store.currentDb).toBe('1');
+    expect(store.keys).toEqual([]);
+  });
+
+  it('manages slow log state', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({ panelId: 'p-slow', connectionId: 'c1', connectionLabel: 'Redis' });
+
+    store.setSlowLogsData(
+      [
+        {
+          id: 1,
+          timestamp: 1710000000000,
+          durationUs: 12000,
+          command: ['KEYS', '*'],
+          clientIp: '127.0.0.1:1234'
+        }
+      ],
+      [
+        {
+          id: '1',
+          addr: '127.0.0.1:1234',
+          name: '',
+          age: 10,
+          idle: 0,
+          flags: 'N',
+          db: '0',
+          cmd: 'keys'
+        }
+      ]
+    );
+
+    expect(store.slowLogs).toHaveLength(1);
+    expect(store.clientList).toHaveLength(1);
+    expect(store.slowLogs[0].command).toEqual(['KEYS', '*']);
+
+    store.clearSlowLogs();
+    expect(store.slowLogs).toEqual([]);
+  });
+
+  it('manages cli console output and command history', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({ panelId: 'p-cli', connectionId: 'c1', connectionLabel: 'Redis' });
+
+    store.addCliOutput({
+      id: 'cmd-1',
+      command: 'PING',
+      result: 'PONG',
+      durationMs: 1,
+      isError: false,
+      timestamp: Date.now()
+    });
+
+    expect(store.cliOutputs).toHaveLength(1);
+    expect(store.cliHistory).toEqual(['PING']);
+
+    store.addCliOutput({
+      id: 'cmd-2',
+      command: 'PING',
+      result: 'PONG',
+      durationMs: 1,
+      isError: false,
+      timestamp: Date.now()
+    });
+
+    // History should deduplicate identical commands
+    expect(store.cliOutputs).toHaveLength(2);
+    expect(store.cliHistory).toEqual(['PING']);
+
+    store.clearCliOutputs();
+    expect(store.cliOutputs).toEqual([]);
+    expect(store.cliHistory).toEqual(['PING']);
+  });
 });
+

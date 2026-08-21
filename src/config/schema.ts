@@ -44,6 +44,7 @@ const redisConnectionSchema = z.object({
   database: z
     .string()
     .regex(/^\d+$/, 'database must be a numeric db index')
+    .optional()
     .default('0'),
   username: z.string().min(1).optional(),
   ssh: sshConfigSchema.optional()

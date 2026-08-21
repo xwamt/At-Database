@@ -2,7 +2,14 @@ import Redis from 'ioredis';
 import type { DbConnectOptions } from './DbClient';
 import { normalizeRedisString } from './redisDisplay';
 import type { ResolvedConnectOptions } from './resolveConnect';
-import type { RedisKeyDetail, RedisScanResult, RedisValueType } from './redisTypes';
+import type {
+  RedisConnectedClient,
+  RedisDatabaseInfo,
+  RedisKeyDetail,
+  RedisScanResult,
+  RedisSlowLogEntry,
+  RedisValueType
+} from './redisTypes';
 
 export const REDIS_VALUE_MAX_BYTES = 256 * 1024;
 
@@ -36,6 +43,81 @@ export class RedisClient {
       if (pong !== 'PONG') {
         throw new Error(`Unexpected PING response: ${pong}`);
       }
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async listDatabases(options: RedisConnectOptions): Promise<RedisDatabaseInfo[]> {
+    const session = await this.connect(options);
+    try {
+      const keyspaceMap = new Map<number, number>();
+      try {
+        const info = await session.client.info('keyspace');
+        const lines = info.split('\n');
+        for (const line of lines) {
+          const match = /^db(\d+):keys=(\d+)/.exec(line.trim());
+          if (match) {
+            const dbIndex = parseInt(match[1], 10);
+            const count = parseInt(match[2], 10);
+            keyspaceMap.set(dbIndex, count);
+          }
+        }
+      } catch {
+        // ignore if INFO keyspace fails
+      }
+
+      let totalDatabases = 16;
+      try {
+        const configResult = await session.client.config('GET', 'databases');
+        if (Array.isArray(configResult) && configResult.length >= 2) {
+          const parsed = parseInt(String(configResult[1]), 10);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            totalDatabases = parsed;
+          }
+        } else if (configResult && typeof configResult === 'object' && 'databases' in configResult) {
+          const parsed = parseInt(String((configResult as Record<string, unknown>).databases), 10);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            totalDatabases = parsed;
+          }
+        }
+      } catch {
+        const highestDb = Math.max(-1, ...Array.from(keyspaceMap.keys()));
+        totalDatabases = Math.max(16, highestDb + 1);
+      }
+
+      const databases: RedisDatabaseInfo[] = [];
+      for (let i = 0; i < totalDatabases; i++) {
+        databases.push({
+          index: i,
+          name: `db${i}`,
+          keysCount: keyspaceMap.get(i) ?? 0
+        });
+      }
+      return databases;
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async scanAllKeys(
+    options: RedisConnectOptions,
+    pattern = '*',
+    maxKeys = 10000
+  ): Promise<string[]> {
+    const session = await this.connect(options);
+    try {
+      const allKeys: string[] = [];
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await session.client.scan(cursor, 'MATCH', pattern, 'COUNT', 250);
+        allKeys.push(...keys);
+        cursor = nextCursor;
+        if (allKeys.length >= maxKeys) {
+          break;
+        }
+      } while (cursor !== '0');
+      return allKeys;
     } finally {
       await this.release(session);
     }
@@ -234,6 +316,111 @@ export class RedisClient {
     }
   }
 
+  async getSlowLogs(options: RedisConnectOptions, count = 100): Promise<RedisSlowLogEntry[]> {
+    const session = await this.connect(options);
+    try {
+      const rawEntries = (await session.client.call('SLOWLOG', 'GET', String(count))) as unknown[];
+      if (!Array.isArray(rawEntries)) {
+        return [];
+      }
+
+      return rawEntries.map((entry) => {
+        if (!Array.isArray(entry)) {
+          return {
+            id: 0,
+            timestamp: Date.now(),
+            durationUs: 0,
+            command: []
+          };
+        }
+
+        const id = Number(entry[0] ?? 0);
+        const timestamp = Number(entry[1] ?? 0) * 1000;
+        const durationUs = Number(entry[2] ?? 0);
+        const rawCmd = Array.isArray(entry[3])
+          ? entry[3].map((c) => (Buffer.isBuffer(c) ? c.toString('utf8') : String(c ?? '')))
+          : [String(entry[3] ?? '')];
+        const clientIp = entry[4] ? String(entry[4]) : undefined;
+        const clientName = entry[5] ? String(entry[5]) : undefined;
+
+        return {
+          id,
+          timestamp,
+          durationUs,
+          command: rawCmd,
+          clientIp,
+          clientName
+        };
+      });
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async resetSlowLogs(options: RedisConnectOptions): Promise<void> {
+    const session = await this.connect(options);
+    try {
+      await session.client.call('SLOWLOG', 'RESET');
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async getClientList(options: RedisConnectOptions): Promise<RedisConnectedClient[]> {
+    const session = await this.connect(options);
+    try {
+      const raw = await session.client.client('LIST');
+      if (typeof raw !== 'string') {
+        return [];
+      }
+
+      const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+      return lines.map((line) => {
+        const parts = line.split(' ');
+        const map = new Map<string, string>();
+        for (const p of parts) {
+          const idx = p.indexOf('=');
+          if (idx > 0) {
+            map.set(p.slice(0, idx), p.slice(idx + 1));
+          }
+        }
+        return {
+          id: map.get('id') ?? '',
+          addr: map.get('addr') ?? '',
+          name: map.get('name') ?? '',
+          age: parseInt(map.get('age') ?? '0', 10),
+          idle: parseInt(map.get('idle') ?? '0', 10),
+          flags: map.get('flags') ?? '',
+          db: map.get('db') ?? '0',
+          cmd: map.get('cmd') ?? ''
+        };
+      });
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  async executeRawCommand(options: RedisConnectOptions, rawCommand: string): Promise<string> {
+    const tokens = parseCommandTokens(rawCommand);
+    if (tokens.length === 0) {
+      return '';
+    }
+
+    const command = tokens[0];
+    const args = tokens.slice(1);
+
+    const session = await this.connect(options);
+    try {
+      const result = await session.client.call(command, ...args);
+      return formatRedisCliOutput(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return `(error) ${msg}`;
+    } finally {
+      await this.release(session);
+    }
+  }
+
   private async connect(options: RedisConnectOptions): Promise<RedisSession> {
     const dbIndex = options.config.database ?? '0';
     if (options.redis && options.pooledDatabase === dbIndex) {
@@ -261,6 +448,110 @@ export class RedisClient {
       session.client.disconnect();
     }
   }
+}
+
+export function parseCommandTokens(line: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inDoubleQuote = false;
+  let inSingleQuote = false;
+  let escaping = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+
+    if (escaping) {
+      current += char;
+      escaping = false;
+      continue;
+    }
+
+    if (char === '\\') {
+      escaping = true;
+      continue;
+    }
+
+    if (char === '"' && !inSingleQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+
+    if (char === "'" && !inDoubleQuote) {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+
+    if (/\s/.test(char) && !inDoubleQuote && !inSingleQuote) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+
+    current += char;
+  }
+
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+
+  return tokens;
+}
+
+export function formatRedisCliOutput(res: unknown, indent = 0): string {
+  if (res === null || res === undefined) {
+    return '(nil)';
+  }
+
+  if (typeof res === 'boolean') {
+    return `(integer) ${res ? 1 : 0}`;
+  }
+
+  if (typeof res === 'number' || typeof res === 'bigint') {
+    return `(integer) ${res}`;
+  }
+
+  if (typeof res === 'string') {
+    if (res.includes('\n') || res === 'OK' || res === 'PONG') {
+      return res;
+    }
+    return `"${res}"`;
+  }
+
+  if (Buffer.isBuffer(res)) {
+    return `"${res.toString('utf8')}"`;
+  }
+
+  if (Array.isArray(res)) {
+    if (res.length === 0) {
+      return '(empty array)';
+    }
+
+    const lines: string[] = [];
+    const prefixPad = ' '.repeat(indent);
+    res.forEach((item, index) => {
+      const itemFormatted = formatRedisCliOutput(item, indent + 3);
+      lines.push(`${prefixPad}${index + 1}) ${itemFormatted}`);
+    });
+    return lines.join('\n');
+  }
+
+  if (typeof res === 'object') {
+    const entries = Object.entries(res as Record<string, unknown>);
+    if (entries.length === 0) {
+      return '(empty map)';
+    }
+    const lines: string[] = [];
+    let count = 1;
+    for (const [k, v] of entries) {
+      lines.push(`${count++}) "${k}"`);
+      lines.push(`${count++}) ${formatRedisCliOutput(v, indent + 3)}`);
+    }
+    return lines.join('\n');
+  }
+
+  return String(res);
 }
 
 export function truncateString(raw: string): { value: string; truncated: boolean } {

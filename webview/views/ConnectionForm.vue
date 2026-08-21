@@ -134,13 +134,18 @@ onBeforeUnmount(() => {
           </label>
           <label class="field">
             <span>{{ t('connectionForm.host') }}</span>
-            <input v-model="store.state.host" class="dbx-input" type="text" required />
+            <input
+              v-model="store.state.host"
+              class="dbx-input"
+              type="text"
+              placeholder="127.0.0.1"
+            />
           </label>
           <label class="field">
             <span>{{ t('connectionForm.port') }}</span>
             <input v-model.number="store.state.port" class="dbx-input" type="number" min="1" max="65535" required />
           </label>
-          <label class="field">
+          <label v-if="!isRedis" class="field">
             <span>{{ databaseLabel }}</span>
             <input v-model="store.state.database" class="dbx-input" type="text" required />
           </label>
@@ -182,7 +187,13 @@ onBeforeUnmount(() => {
           <div class="field-grid">
             <label class="field">
               <span>{{ t('connectionForm.sshHost') }}</span>
-              <input v-model="store.state.ssh.host" class="dbx-input" type="text" required />
+              <input
+                v-model="store.state.ssh.host"
+                class="dbx-input"
+                type="text"
+                placeholder="127.0.0.1"
+                required
+              />
             </label>
             <label class="field">
               <span>{{ t('connectionForm.sshPort') }}</span>

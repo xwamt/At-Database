@@ -2,7 +2,7 @@
 
 **更适合 AI IDE 的数据库工作区与 MCP 工具扩展**
 
-[![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](https://github.com/xwamt/At-Database)
+[![Version](https://img.shields.io/badge/version-0.1.1-blue.svg)](https://github.com/xwamt/At-Database)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 AT Database 是一款专为 VS Code、Cursor、Antigravity IDE 等现代开发者工作区设计的全功能数据库管理与开发套件。它不仅提供极致流畅的图形化数据浏览、SQL 查询与结构分析能力，还通过内置的 **AT Series MCP Bridge**，让 AI Agent（如 Claude、Cursor Agent、Copilot 等）能够安全、受控地理解并操作数据库资产。
@@ -34,11 +34,15 @@ AT Database 是一款专为 VS Code、Cursor、Antigravity IDE 等现代开发�
 - **索引与外键约束透视**：清晰展示主键、唯一索引、普通索引覆盖列以及外键关联关系。
 - **DDL 脚本一键提取**：自动还原并生成当前表的标准 DDL 建表语句，支持一键复制。
 
-### 5. 高级 Redis 键值浏览器与实时控制台
-- **Key 搜索与通配过滤**：支持指定 pattern（如 `user:*`）快速扫描与分页浏览。
-- **全数据结构支持**：支持 String、Hash、List、Set、ZSet 以及 **Stream** 结构的解析与查看，提供十六进制 (HEX) 视图与原始视图。
+### 5. 高级 Redis 控制台与运维工具箱
+- **层级命名空间目录树**：左侧资源管理器智能识别 `:` 分隔符，以折叠目录树方式展现海量 Key，清晰查看每个命名空间键数量。
+- **多 DB 独立标签页**：支持每个 Redis 数据库独立开启面板与会话隔离，标题动态标明 `[db0]`、`[db1]`。
+- **全数据结构支持**：支持 String、Hash、List、Set、ZSet 以及 **Stream** 结构的解析与查看，提供十六进制 (HEX Dump) 视图与原始视图，支持在线修改与 TTL 管理。
 - **Stream XADD 写入**：可视化表单支持指定 Entry ID 与字段键值对，支持 `MAXLEN` 自动修剪。
 - **Pub/Sub 实时控制台**：支持 Channel 与通配 Pattern 订阅，实时接收推送消息流；支持在线发送与发布消息。
+- **慢日志诊断 (Slow Log)**：内置 `SLOWLOG GET` / `SLOWLOG RESET` 慢查询诊断，提供耗时徽标等级染色、命令分词高亮与活跃客户端连接列表 (`CLIENT LIST`)。
+- **交互式命令行 (CLI Console)**：集成终端级 REPL 交互控制台，支持原生命令智能分词执行、标准 RESP 格式化输出、键盘 ↑ / ↓ 方向键历史命令回溯与常用快捷指令药丸。
+
 
 ### 6. 高级运维：慢查询监控与进程管理 (Slow Query)
 - **实时进程监控 (Processlist)**：支持 PostgreSQL (`pg_stat_activity`) 与 MySQL (`processlist`) 活跃会话实时刷新与执行耗时告警染色。
@@ -116,8 +120,8 @@ npm test             # 运行全量 60+ 测试套件 (Vitest)
 
 ### 打包发布 VSIX 制品
 ```bash
-npm run package:base # 生成 at-database-0.1.0.vsix (基础版，约 1.68 MB)
-npm run package:mcp  # 生成 at-database-mcp-0.1.0.vsix (MCP 版，约 1.83 MB)
+npm run package:base # 生成 at-database-0.1.1.vsix (基础版，约 1.70 MB)
+npm run package:mcp  # 生成 at-database-mcp-0.1.1.vsix (MCP 版，约 1.85 MB)
 ```
 
 ---

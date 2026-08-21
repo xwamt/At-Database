@@ -27,9 +27,12 @@ interface RedisMessage {
   trim?: unknown;
   channel?: unknown;
   message?: unknown;
+  count?: unknown;
+  command?: unknown;
 }
 
 const pubSubManager = new RedisPubSubManager();
+const activePanels = new Map<string, { panel: vscode.WebviewPanel; panelId: string }>();
 
 export class RedisBrowserPanel {
   static open(
@@ -37,15 +40,32 @@ export class RedisBrowserPanel {
     connection: ConnectionConfig,
     connectionService: ConnectionService,
     redisClient: RedisClient,
-    initialKey?: string
+    initialKey?: string,
+    initialDatabase?: string
   ): void {
+    const currentDb = initialDatabase ?? connection.database ?? '0';
+    const panelKey = `${connection.id}:${currentDb}`;
+    const existing = activePanels.get(panelKey);
+    if (existing) {
+      existing.panel.reveal(vscode.ViewColumn.Active);
+      if (initialKey !== undefined) {
+        existing.panel.webview.postMessage({
+          type: 'redisNavigate',
+          panelId: existing.panelId,
+          database: currentDb,
+          key: initialKey
+        });
+      }
+      return;
+    }
+
     const panelId = randomUUID();
     try {
       registerRedisPanel(panelId, connection);
     } catch (error) {
       if (error instanceof Error && error.message === 'MAX_PANELS') {
         void vscode.window.showWarningMessage(
-          t('AT Database supports up to 4 Redis browser panels. Close an existing tab and try again.')
+          t('AT Database supports up to 16 Redis browser panels. Close an existing tab and try again.')
         );
         return;
       }
@@ -54,7 +74,7 @@ export class RedisBrowserPanel {
 
     const panel = vscode.window.createWebviewPanel(
       'dbRedisBrowser',
-      t('Redis: {label}', { label: connection.label }),
+      t('Redis: {label} [{db}]', { label: connection.label, db: `db${currentDb}` }),
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -63,9 +83,12 @@ export class RedisBrowserPanel {
       }
     );
 
+    activePanels.set(panelKey, { panel, panelId });
+
     registerPanel(panel);
     const themeClass = themeBodyClass();
     const initialKeyAttr = initialKey ? ` data-initial-key="${escapeAttr(initialKey)}"` : '';
+    const initialDbAttr = ` data-initial-database="${escapeAttr(currentDb)}"`;
 
     panel.webview.html = renderWebviewHtml(
       panel.webview,
@@ -75,7 +98,7 @@ export class RedisBrowserPanel {
       },
       {
         panelId,
-        bodyAttributes: `class="${themeClass}" data-connection-id="${escapeAttr(connection.id)}" data-connection-label="${escapeAttr(connection.label)}"${initialKeyAttr}`,
+        bodyAttributes: `class="${themeClass}" data-connection-id="${escapeAttr(connection.id)}" data-connection-label="${escapeAttr(connection.label)}"${initialKeyAttr}${initialDbAttr}`,
         strings: getAllWebviewStrings()
       }
     );
@@ -84,7 +107,7 @@ export class RedisBrowserPanel {
       panel.webview.postMessage({ type: 'redisError', panelId, message });
     };
 
-    panel.webview.onDidReceiveMessage(async (message: RedisMessage) => {
+    panel.webview.onDidReceiveMessage(async (message: RedisMessage & { database?: unknown }) => {
       if (message.panelId !== undefined && message.panelId !== panelId) {
         return;
       }
@@ -94,26 +117,46 @@ export class RedisBrowserPanel {
         return;
       }
 
+      const dbOverride = message.database !== undefined ? String(message.database) : undefined;
+      const dbOptions = dbOverride !== undefined ? { database: dbOverride } : undefined;
+
       try {
+        if (message.type === 'redisGetDatabases') {
+          const databases = await connectionService.withRedis(connectionId, (options) =>
+            redisClient.listDatabases(options)
+          );
+          panel.webview.postMessage({
+            type: 'redisDatabasesResult',
+            panelId,
+            databases
+          });
+          return;
+        }
+
         if (message.type === 'redisScan') {
           const pattern = String(message.pattern ?? '*');
           const cursor = String(message.cursor ?? '0');
-          const result = await connectionService.withRedis(connectionId, (options) =>
-            redisClient.scanKeys(options, pattern, cursor)
+          const result = await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.scanKeys(options, pattern, cursor),
+            dbOptions
           );
           panel.webview.postMessage({
             type: 'redisScanResult',
             panelId,
             keys: result.keys,
-            cursor: result.cursor
+            cursor: result.cursor,
+            database: dbOverride
           });
           return;
         }
 
         if (message.type === 'redisGet') {
           const key = String(message.key ?? '');
-          const detail = await connectionService.withRedis(connectionId, (options) =>
-            redisClient.getKey(options, key)
+          const detail = await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.getKey(options, key),
+            dbOptions
           );
           panel.webview.postMessage({
             type: 'redisKeyDetail',
@@ -137,12 +180,16 @@ export class RedisBrowserPanel {
             return;
           }
 
-          await connectionService.withRedis(connectionId, (options) =>
-            redisClient.setKey(options, key, parseSetValue(message.value, keyType), keyType)
+          await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.setKey(options, key, parseSetValue(message.value, keyType), keyType),
+            dbOptions
           );
 
-          const detail = await connectionService.withRedis(connectionId, (options) =>
-            redisClient.getKey(options, key)
+          const detail = await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.getKey(options, key),
+            dbOptions
           );
           panel.webview.postMessage({
             type: 'redisKeyDetail',
@@ -164,12 +211,16 @@ export class RedisBrowserPanel {
           const entryId = message.entryId ? String(message.entryId) : '*';
           const trim = message.trim as { maxlen?: number; approximate?: boolean } | undefined;
 
-          await connectionService.withRedis(connectionId, (options) =>
-            redisClient.xadd(options, key, fields, entryId, trim)
+          await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.xadd(options, key, fields, entryId, trim),
+            dbOptions
           );
 
-          const detail = await connectionService.withRedis(connectionId, (options) =>
-            redisClient.getKey(options, key)
+          const detail = await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.getKey(options, key),
+            dbOptions
           );
           panel.webview.postMessage({
             type: 'redisKeyDetail',
@@ -255,12 +306,16 @@ export class RedisBrowserPanel {
             return;
           }
 
-          await connectionService.withRedis(connectionId, (options) =>
-            redisClient.setTtl(options, key, seconds)
+          await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.setTtl(options, key, seconds),
+            dbOptions
           );
 
-          const detail = await connectionService.withRedis(connectionId, (options) =>
-            redisClient.getKey(options, key)
+          const detail = await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.getKey(options, key),
+            dbOptions
           );
           panel.webview.postMessage({
             type: 'redisKeyDetail',
@@ -287,9 +342,61 @@ export class RedisBrowserPanel {
             return;
           }
 
-          await connectionService.withRedis(connectionId, (options) =>
-            redisClient.deleteKey(options, key)
+          await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.deleteKey(options, key),
+            dbOptions
           );
+          return;
+        }
+
+        if (message.type === 'redisGetSlowLogs') {
+          const count = Number(message.count ?? 100);
+          const [slowLogs, clientList] = await Promise.all([
+            connectionService.withRedis(connectionId, (options) => redisClient.getSlowLogs(options, count), dbOptions),
+            connectionService.withRedis(connectionId, (options) => redisClient.getClientList(options), dbOptions).catch(() => [])
+          ]);
+          panel.webview.postMessage({
+            type: 'redisSlowLogsResult',
+            panelId,
+            slowLogs,
+            clientList
+          });
+          return;
+        }
+
+        if (message.type === 'redisResetSlowLogs') {
+          await connectionService.withRedis(connectionId, (options) => redisClient.resetSlowLogs(options), dbOptions);
+          const [slowLogs, clientList] = await Promise.all([
+            connectionService.withRedis(connectionId, (options) => redisClient.getSlowLogs(options, 100), dbOptions),
+            connectionService.withRedis(connectionId, (options) => redisClient.getClientList(options), dbOptions).catch(() => [])
+          ]);
+          panel.webview.postMessage({
+            type: 'redisSlowLogsResult',
+            panelId,
+            slowLogs,
+            clientList
+          });
+          return;
+        }
+
+        if (message.type === 'redisExecuteCli') {
+          const rawCommand = String(message.command ?? '');
+          const startTime = Date.now();
+          const result = await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.executeRawCommand(options, rawCommand),
+            dbOptions
+          );
+          const durationMs = Date.now() - startTime;
+          panel.webview.postMessage({
+            type: 'redisCliResult',
+            panelId,
+            command: rawCommand,
+            result,
+            durationMs,
+            isError: result.startsWith('(error)')
+          });
           return;
         }
       } catch (error) {
@@ -298,6 +405,7 @@ export class RedisBrowserPanel {
     });
 
     panel.onDidDispose(() => {
+      activePanels.delete(panelKey);
       unregisterRedisPanel(panelId);
       void pubSubManager.closeSession(panelId);
     });

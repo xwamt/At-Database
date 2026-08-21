@@ -11,8 +11,10 @@ import { ConnectionsTreeProvider } from './tree/ConnectionsTreeProvider';
 import {
   ConnectionTreeItem,
   DatabaseTreeItem,
+  RedisDatabaseTreeItem,
   RedisKeyTreeItem,
   RedisKeysFolder,
+  RedisNamespaceFolderTreeItem,
   TableTreeItem
 } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
@@ -271,7 +273,7 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        SlowQueryPanel.open(context, connection, slowQueryService);
+        SlowQueryPanel.open(context, connection, slowQueryService, logger);
       }
     ),
     vscode.commands.registerCommand(
@@ -319,7 +321,8 @@ export function activate(context: vscode.ExtensionContext): void {
           picked.connection,
           connection.database,
           picked.connection.database,
-          diffService
+          diffService,
+          logger
         );
       }
     ),
@@ -415,13 +418,34 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand(
       'dbManager.openRedis',
-      async (item?: ConnectionTreeItem | RedisKeyTreeItem | RedisKeysFolder) => {
-        const connectionId =
-          item instanceof ConnectionTreeItem
-            ? item.connection.id
-            : item instanceof RedisKeyTreeItem || item instanceof RedisKeysFolder
-              ? item.connectionId
-              : undefined;
+      async (
+        item?:
+          | ConnectionTreeItem
+          | RedisDatabaseTreeItem
+          | RedisNamespaceFolderTreeItem
+          | RedisKeyTreeItem
+          | RedisKeysFolder
+      ) => {
+        let connectionId: string | undefined;
+        let initialDatabase: string | undefined;
+        let initialKey: string | undefined;
+
+        if (item instanceof ConnectionTreeItem) {
+          connectionId = item.connection.id;
+        } else if (item instanceof RedisDatabaseTreeItem) {
+          connectionId = item.connectionId;
+          initialDatabase = String(item.databaseIndex);
+        } else if (item instanceof RedisNamespaceFolderTreeItem) {
+          connectionId = item.connectionId;
+          initialDatabase = String(item.databaseIndex);
+        } else if (item instanceof RedisKeyTreeItem) {
+          connectionId = item.connectionId;
+          initialDatabase = String(item.databaseIndex);
+          initialKey = item.key;
+        } else if (item instanceof RedisKeysFolder) {
+          connectionId = item.connectionId;
+          initialDatabase = String(item.databaseIndex);
+        }
 
         if (!connectionId) {
           void vscode.window.showErrorMessage(t('Please run this command from a Redis connection or key.'));
@@ -444,8 +468,14 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        const initialKey = item instanceof RedisKeyTreeItem ? item.key : undefined;
-        RedisBrowserPanel.open(context, connection, connectionService, redisClient, initialKey);
+        RedisBrowserPanel.open(
+          context,
+          connection,
+          connectionService,
+          redisClient,
+          initialKey,
+          initialDatabase
+        );
       }
     ),
     vscode.commands.registerCommand('dbManager.refresh', () => {

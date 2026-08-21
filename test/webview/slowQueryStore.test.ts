@@ -59,8 +59,42 @@ describe('slowQuery store', () => {
 
   it('handles error states', () => {
     const store = useSlowQueryStore();
+    store.loading = true;
     store.setError('Access denied');
     expect(store.error).toBe('Access denied');
     expect(store.loading).toBe(false);
+  });
+
+  it('resets loading state when diagnostics data is received', () => {
+    const store = useSlowQueryStore();
+    store.initialize({
+      panelId: 'p1',
+      connectionId: 'c1',
+      connectionLabel: 'MySQL DB',
+      driver: 'mysql'
+    });
+    store.loading = true;
+
+    const mockDiagnostics = {
+      processes: [
+        {
+          id: '1',
+          user: 'root',
+          host: 'localhost',
+          db: 'test',
+          command: 'Query',
+          time: 5,
+          state: 'executing',
+          info: 'SHOW FULL PROCESSLIST'
+        }
+      ],
+      slowQueries: [],
+      hasDigestSupport: true
+    };
+
+    store.setDiagnosticsData(mockDiagnostics);
+    expect(store.loading).toBe(false);
+    expect(store.processes).toHaveLength(1);
+    expect(store.processes[0].info).toBe('SHOW FULL PROCESSLIST');
   });
 });

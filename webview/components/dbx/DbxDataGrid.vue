@@ -1488,19 +1488,14 @@ body.vscode-dark .dbx-header-bar {
   flex: 1;
   min-height: 0;
   min-width: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   position: relative;
 }
 
 .dbx-body-scroller::-webkit-scrollbar {
   width: 10px;
-  height: 10px;
-}
-
-.dbx-body-scroller::-webkit-scrollbar:horizontal {
-  height: 0;
-  display: none;
 }
 
 .dbx-body-scroller::-webkit-scrollbar-track {

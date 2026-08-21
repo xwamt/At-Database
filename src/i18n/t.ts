@@ -324,6 +324,27 @@ export const WEBVIEW_TRANSLATION_MAP: Record<string, string> = {
   'redisBrowser.cancel': 'Cancel',
   'redisBrowser.publishedResult': 'Published to {channel} ({count} clients received)',
   'redisBrowser.patternTag': '(pattern)',
+  'redisBrowser.slowLog': 'Slow Log',
+  'redisBrowser.cli': 'Command Line',
+  'redisBrowser.resetSlowLog': 'Reset Slow Log',
+  'redisBrowser.maxEntries': 'Max Entries',
+  'redisBrowser.executionTime': 'Execution Time',
+  'redisBrowser.command': 'Command',
+  'redisBrowser.client': 'Client',
+  'redisBrowser.loadingSlowLogs': 'Loading slow logs...',
+  'redisBrowser.noSlowLogs': 'No slow log entries found.',
+  'redisBrowser.connectedClients': 'Connected Clients',
+  'redisBrowser.clientAddr': 'Client Address',
+  'redisBrowser.clientCmd': 'Current Command',
+  'redisBrowser.ageSec': 'Age (s)',
+  'redisBrowser.idleSec': 'Idle (s)',
+  'redisBrowser.quickCommands': 'Quick Commands',
+  'redisBrowser.clearOutput': 'Clear Output',
+  'redisBrowser.cliWelcome': 'Type Redis commands in the input below and press Enter to execute.',
+  'redisBrowser.cliHint': 'Use Up/Down arrow keys to cycle through previous commands.',
+  'redisBrowser.cliPlaceholder': 'Enter Redis command (e.g. GET foo, HGETALL key, INFO)...',
+  'redisBrowser.run': 'Run',
+  'redisBrowser.running': 'Running...',
 
   // Slow Query View
   'slowQuery.processlist': 'Processlist',
@@ -488,7 +509,25 @@ export const WEBVIEW_TRANSLATION_MAP: Record<string, string> = {
   'Table Migration DDL': 'Table Migration DDL',
   'Select a table from sidebar to inspect differences': 'Select a table from sidebar to inspect differences',
   'Generated Forward Migration DDL': 'Generated Forward Migration DDL',
-  'Copied!': 'Copied!'
+  'Copied!': 'Copied!',
+
+  // Redis phrases
+  'Slow Log': 'Slow Log',
+  'Command Line': 'Command Line',
+  'Reset Slow Log': 'Reset Slow Log',
+  'Max Entries': 'Max Entries',
+  'Execution Time': 'Execution Time',
+  'Command': 'Command',
+  'Client': 'Client',
+  'Loading slow logs...': 'Loading slow logs...',
+  'No slow log entries found.': 'No slow log entries found.',
+  'Connected Clients': 'Connected Clients',
+  'Client Address': 'Client Address',
+  'Current Command': 'Current Command',
+  'Age (s)': 'Age (s)',
+  'Idle (s)': 'Idle (s)',
+  'Quick Commands': 'Quick Commands',
+  'Clear Output': 'Clear Output'
 };
 
 /**

@@ -1,6 +1,6 @@
 import type { ConnectionConfig } from '../config/schema';
 
-export const MAX_REDIS_PANELS = 4;
+export const MAX_REDIS_PANELS = 16;
 
 const registry = new Map<string, { connectionId: string; connection: ConnectionConfig }>();
 

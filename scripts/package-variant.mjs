@@ -113,7 +113,7 @@ if (variant === 'mcp') {
 await cp(join(root, 'media'), join(stage, 'media'), { recursive: true });
 await mkdir(join(stage, 'webview', 'theme'), { recursive: true });
 await cp(join(root, 'webview', 'theme'), join(stage, 'webview', 'theme'), { recursive: true });
-await cp(join(root, 'l10n'), join(stage, 'l10n'), { recursive: true }).catch(() => {});
+await mkdir(join(stage, 'l10n'), { recursive: true });
 await cp(join(root, 'package.nls.json'), join(stage, 'package.nls.json')).catch(() => {});
 for (const locale of ['zh-cn', 'zh-hans', 'zh']) {
   await cp(join(root, 'package.nls.zh-cn.json'), join(stage, `package.nls.${locale}.json`)).catch(() => {});
@@ -144,7 +144,22 @@ try {
   }
 }
 
-const vsceBin = join(root, 'node_modules', '@vscode', 'vsce', 'vsce');
+import { existsSync } from 'node:fs';
+
+const candidateVsceBins = [
+  join(root, 'node_modules', '@vscode', 'vsce', 'vsce'),
+  join(root, 'node_modules', '.bin', 'vsce'),
+  join(root, '..', 'node_modules', '@vscode', 'vsce', 'vsce'),
+  join(root, '..', 'node_modules', '.bin', 'vsce'),
+  join(root, '..', 'at-jumpserver-series', 'node_modules', '@vscode', 'vsce', 'vsce'),
+  join(root, '..', 'at-jumpserver-series', 'node_modules', '.bin', 'vsce')
+];
+
+const vsceBin = candidateVsceBins.find((bin) => existsSync(bin));
+if (!vsceBin) {
+  throw new Error('Could not locate @vscode/vsce binary in node_modules or sibling workspace directories.');
+}
+
 const result = spawnSync(
   process.execPath,
   [

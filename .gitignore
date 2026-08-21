@@ -13,7 +13,9 @@ coverage/
 .package-work/
 
 # Local docs, design specifications, and plans
-docs/
+docs/*
+!docs/releases
+!docs/releases/**
 DESIGN.md
 ops/
 

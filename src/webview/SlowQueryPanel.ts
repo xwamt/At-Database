@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
 import type { SlowQueryService } from '../db/diagnostics/SlowQueryService';
+import { createNoopLogger, type Logger } from '../diagnostics/logger';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import { webviewStyles } from './assets';
 import { renderWebviewHtml } from './html';
@@ -20,7 +21,8 @@ export class SlowQueryPanel {
   static open(
     context: vscode.ExtensionContext,
     connection: ConnectionConfig,
-    slowQueryService: SlowQueryService
+    slowQueryService: SlowQueryService,
+    logger: Logger = createNoopLogger()
   ): void {
     if (connection.driver === 'redis') {
       void vscode.window.showErrorMessage(t('This command is only available for SQL connections.'));
@@ -57,9 +59,13 @@ export class SlowQueryPanel {
 
     const postDiagnostics = async () => {
       try {
+        logger.info(`Fetching diagnostics for [${connection.driver}] ${connection.label}`);
         const diagnostics = await slowQueryService.getDiagnostics(
           connection.id,
           connection.driver as 'postgresql' | 'mysql'
+        );
+        logger.info(
+          `Diagnostics loaded for ${connection.label}: ${diagnostics.processes.length} processes, ${diagnostics.slowQueries.length} slow queries`
         );
         panel.webview.postMessage({
           type: 'diagnosticsData',
@@ -67,10 +73,12 @@ export class SlowQueryPanel {
           payload: diagnostics
         });
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        logger.error(`Failed to fetch diagnostics for ${connection.label}: ${errMsg}`);
         panel.webview.postMessage({
           type: 'diagnosticsError',
           panelId,
-          message: err instanceof Error ? err.message : String(err)
+          message: errMsg
         });
       }
     };
@@ -110,19 +118,23 @@ export class SlowQueryPanel {
         }
 
         try {
+          logger.info(`Terminating ${mode} ${procId} on ${connection.label}`);
           await slowQueryService.killProcess(
             connection.id,
             connection.driver as 'postgresql' | 'mysql',
             procId,
             mode
           );
+          logger.info(`Successfully terminated ${mode} ${procId} on ${connection.label}`);
           void vscode.window.showInformationMessage(t('Process {id} action executed.', { id: String(procId) }));
           await postDiagnostics();
         } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          logger.error(`Failed to kill process ${procId} on ${connection.label}: ${errMsg}`);
           void vscode.window.showErrorMessage(
             t('Failed to kill process {id}: {error}', {
               id: String(procId),
-              error: err instanceof Error ? err.message : String(err)
+              error: errMsg
             })
           );
         }

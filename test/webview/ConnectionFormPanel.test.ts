@@ -35,11 +35,11 @@ describe('parsePayloadToConfig', () => {
     expect(config.ssh).toBeUndefined();
   });
 
-  it('parses postgresql payload with disabled ssh', () => {
+  it('parses postgresql payload with disabled ssh and falls back to 127.0.0.1 for empty host', () => {
     const payload = {
       label: 'pg-local',
       driver: 'postgresql',
-      host: '127.0.0.1',
+      host: '',
       port: 5432,
       database: 'postgres',
       username: 'postgres',
@@ -56,6 +56,7 @@ describe('parsePayloadToConfig', () => {
 
     const config = parsePayloadToConfig(payload);
     expect(config.driver).toBe('postgresql');
+    expect(config.host).toBe('127.0.0.1');
     expect(config.ssl).toBe(true);
     expect(config.sslAllowInvalidCert).toBe(true);
     expect(config.ssh).toBeUndefined();

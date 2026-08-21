@@ -90,15 +90,19 @@ onMounted(() => {
     driver: props.driver
   });
 
-  unsubscribeData = props.bridge.on('diagnosticsData', (payload: any) => {
-    if (payload.panelId === props.panelId && payload.payload) {
-      store.setDiagnosticsData(payload.payload);
+  unsubscribeData = props.bridge.on('diagnosticsData', (message: any) => {
+    const data = message?.diagnostics ?? message?.payload ?? message;
+    const pid = message?.panelId ?? data?.panelId;
+    if ((!pid || pid === props.panelId) && (data?.processes || Array.isArray(data?.processes))) {
+      store.setDiagnosticsData(data);
     }
   });
 
-  unsubscribeError = props.bridge.on('diagnosticsError', (payload: any) => {
-    if (payload.panelId === props.panelId && payload.message) {
-      store.setError(payload.message);
+  unsubscribeError = props.bridge.on('diagnosticsError', (message: any) => {
+    const data = message?.payload ?? message;
+    const pid = message?.panelId ?? data?.panelId;
+    if ((!pid || pid === props.panelId) && data?.message) {
+      store.setError(String(data.message));
     }
   });
 

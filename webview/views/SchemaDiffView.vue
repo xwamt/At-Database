@@ -62,15 +62,22 @@ onMounted(() => {
     driver: props.driver
   });
 
-  unsubscribeResult = props.bridge.on('diffResult', (payload: any) => {
-    if (payload.panelId === props.panelId && payload.payload) {
-      store.setDiffResult(payload.payload);
+  unsubscribeResult = props.bridge.on('diffResult', (message: any) => {
+    const data = message?.result ?? message?.payload ?? message;
+    const pid = message?.panelId ?? data?.panelId;
+    if (
+      (!pid || pid === props.panelId) &&
+      (Array.isArray(data?.tables) || data?.sourceDatabase || data?.targetDatabase)
+    ) {
+      store.setDiffResult(data);
     }
   });
 
-  unsubscribeError = props.bridge.on('diffError', (payload: any) => {
-    if (payload.panelId === props.panelId && payload.message) {
-      store.setError(payload.message);
+  unsubscribeError = props.bridge.on('diffError', (message: any) => {
+    const data = message?.payload ?? message;
+    const pid = message?.panelId ?? data?.panelId;
+    if ((!pid || pid === props.panelId) && data?.message) {
+      store.setError(String(data.message));
     }
   });
 });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
 import type { SchemaDiffService } from '../db/diff/SchemaDiffService';
+import { createNoopLogger, type Logger } from '../diagnostics/logger';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import { webviewStyles } from './assets';
 import { renderWebviewHtml } from './html';
@@ -24,7 +25,8 @@ export class SchemaDiffPanel {
     targetConnection: ConnectionConfig,
     sourceDb: string,
     targetDb: string,
-    diffService: SchemaDiffService
+    diffService: SchemaDiffService,
+    logger: Logger = createNoopLogger()
   ): void {
     const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
@@ -56,6 +58,7 @@ export class SchemaDiffPanel {
 
     const runDiff = async () => {
       try {
+        logger.info(`Comparing schemas: ${sourceDb} (${sourceConnection.label}) -> ${targetDb} (${targetConnection.label})`);
         const result = await diffService.compareSchemas(
           sourceConnection.id,
           sourceDb,
@@ -63,16 +66,19 @@ export class SchemaDiffPanel {
           targetDb,
           sourceConnection.driver as 'postgresql' | 'mysql'
         );
+        logger.info(`Schema comparison complete: ${result.tables.length} tables compared`);
         panel.webview.postMessage({
           type: 'diffResult',
           panelId,
           payload: result
         });
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        logger.error(`Schema comparison failed: ${errMsg}`);
         panel.webview.postMessage({
           type: 'diffError',
           panelId,
-          message: err instanceof Error ? err.message : String(err)
+          message: errMsg
         });
       }
     };

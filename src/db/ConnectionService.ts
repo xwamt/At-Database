@@ -116,11 +116,17 @@ export class ConnectionService {
 
   async withRedis<T>(
     connectionId: string,
-    fn: (driverOptions: DbConnectOptions) => Promise<T>
+    fn: (driverOptions: DbConnectOptions) => Promise<T>,
+    overrides?: { database?: string }
   ): Promise<T> {
     const resolved = await this.getRedisOptions(connectionId);
-    const driverOptions = toDriverOptions(resolved);
-    await this.attachPooledRedis(resolved, driverOptions);
+    const config =
+      overrides?.database !== undefined
+        ? { ...resolved.config, database: overrides.database }
+        : resolved.config;
+    const resolvedWithDb = { ...resolved, config };
+    const driverOptions = toDriverOptions(resolvedWithDb);
+    await this.attachPooledRedis(resolvedWithDb, driverOptions, overrides?.database);
     return fn(driverOptions);
   }
 
@@ -198,22 +204,24 @@ export class ConnectionService {
 
   private async attachPooledRedis(
     resolved: ResolvedConnectOptions,
-    driverOptions: DbConnectOptions
+    driverOptions: DbConnectOptions,
+    database?: string
   ): Promise<void> {
-    const dbIndex = resolved.config.database ?? '0';
-    driverOptions.redis = await this.getRedisClient(resolved);
+    const dbIndex = database ?? resolved.config.database ?? '0';
+    driverOptions.redis = await this.getRedisClient(resolved, dbIndex);
     driverOptions.pooledDatabase = dbIndex;
   }
 
-  async getRedisClient(resolved: ResolvedConnectOptions): Promise<Redis> {
-    const dbIndex = resolved.config.database ?? '0';
+  async getRedisClient(resolved: ResolvedConnectOptions, database?: string): Promise<Redis> {
+    const dbIndex = database ?? resolved.config.database ?? '0';
     const key = this.poolKey(resolved.config.id, dbIndex);
     const existing = this.pool.get(key);
     if (existing?.redis) {
       return existing.redis;
     }
 
-    const client = createRedis(resolved);
+    const configWithDb = { ...resolved.config, database: dbIndex };
+    const client = createRedis({ ...resolved, config: configWithDb });
     await client.connect();
 
     this.pool.set(key, {

@@ -7,14 +7,18 @@ describe('useConnectionFormStore', () => {
     setActivePinia(createPinia());
   });
 
-  it('initializes with default postgresql state', () => {
+  it('initializes with default postgresql state and empty host placeholder', () => {
     const store = useConnectionFormStore();
     expect(store.state.driver).toBe('postgresql');
+    expect(store.state.host).toBe('');
     expect(store.state.port).toBe(5432);
     expect(store.state.database).toBe('postgres');
     expect(store.state.username).toBe('postgres');
     expect(store.state.ssl).toBe(false);
     expect(store.state.sslAllowInvalidCert).toBe(false);
+
+    // If host is left empty, payload should fall back to 127.0.0.1
+    expect(store.payload().host).toBe('127.0.0.1');
   });
 
   it('switches driver and updates default ports and databases', () => {

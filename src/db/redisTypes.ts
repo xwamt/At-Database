@@ -42,3 +42,30 @@ export interface RedisScanResult {
   keys: string[];
   cursor: string;
 }
+
+export interface RedisDatabaseInfo {
+  index: number;
+  name: string;
+  keysCount: number;
+}
+
+export interface RedisSlowLogEntry {
+  id: number;
+  timestamp: number;
+  durationUs: number;
+  command: string[];
+  clientIp?: string;
+  clientName?: string;
+}
+
+export interface RedisConnectedClient {
+  id: string;
+  addr: string;
+  name: string;
+  age: number;
+  idle: number;
+  flags: string;
+  db: string;
+  cmd: string;
+}
+
