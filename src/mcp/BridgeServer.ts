@@ -17,6 +17,8 @@ import type { createDbClient, SupportedDriver } from '../db/DbClient';
 import type { RedisClient } from '../db/RedisClient';
 import type { SlowQueryService } from '../db/diagnostics/SlowQueryService';
 import type { SchemaDiffService } from '../db/diff/SchemaDiffService';
+import { ensureSelectLimit } from '../db/queryGuard';
+import { withTimeout } from '../db/withTimeout';
 import {
   AT_DATABASE_PLUGIN_DISPLAY_NAME,
   AT_DATABASE_PLUGIN_ID,
@@ -26,6 +28,9 @@ import {
 const BRIDGE_HEARTBEAT_INTERVAL_MS = 30_000;
 const BRIDGE_HEADERS_TIMEOUT_MS = 10_000;
 const BRIDGE_REQUEST_TIMEOUT_MS = 30_000;
+const TOOL_EXECUTION_TIMEOUT_MS = 30_000;
+const DEFAULT_QUERY_ROW_LIMIT = 100;
+const MAX_QUERY_ROW_LIMIT = 1000;
 
 export interface BridgeServices {
   connectionManager: ConnectionManager;
@@ -132,7 +137,11 @@ export function createBridgeRequestHandler(
       }
 
       try {
-        const result = await executeTool(dependencies.services, name, args);
+        const result = await withTimeout(
+          executeTool(dependencies.services, name, args),
+          TOOL_EXECUTION_TIMEOUT_MS,
+          `Tool '${name}' timed out after 30s`
+        );
         return {
           status: 200,
           body: {
@@ -228,14 +237,24 @@ async function executeTool(
       const connId = String(args.connectionId ?? '');
       const database = typeof args.database === 'string' && args.database ? args.database : undefined;
       const sql = String(args.sql ?? '');
+      const requestedLimit =
+        typeof args.limit === 'number' && Number.isFinite(args.limit)
+          ? Math.floor(args.limit)
+          : DEFAULT_QUERY_ROW_LIMIT;
+      const limit = Math.min(Math.max(requestedLimit, 1), MAX_QUERY_ROW_LIMIT);
+      const guardedSql = ensureSelectLimit(sql, limit);
       const connection = await connectionManager.getConnection(connId);
       if (!connection) throw new Error(`Connection not found: ${connId}`);
       const client = createDbClient(connection.driver as SupportedDriver);
-      return await connectionService.withSql(
+      const queryResult = await connectionService.withSql(
         connection.id,
-        (opt) => client.executeQuery(opt, sql),
+        (opt) => client.executeQuery(opt, guardedSql),
         database ? { database } : undefined
       );
+      if (Array.isArray(queryResult.rows) && queryResult.rows.length > limit) {
+        return { ...queryResult, rows: queryResult.rows.slice(0, limit), truncated: true };
+      }
+      return queryResult;
     }
 
     case 'db_redis_scan': {

@@ -36,7 +36,9 @@ export class SlowQueryPanel {
       vscode.ViewColumn.One,
       {
         enableScripts: true,
-        retainContextWhenHidden: true,
+        // Diagnostics are cheap to re-fetch: let VS Code discard the webview
+        // context when hidden; the view re-requests data when it reloads.
+        retainContextWhenHidden: false,
         localResourceRoots: [context.extensionUri]
       }
     );

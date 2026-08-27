@@ -43,6 +43,7 @@ interface FilterPayload {
 
 const lastSqlByPanelId = new Map<string, string>();
 const allowedColumnsByPanelId = new Map<string, string[]>();
+const activeQueryPanels = new Map<string, { panel: vscode.WebviewPanel; panelId: string }>();
 
 export class QueryPanel {
   static open(
@@ -57,6 +58,15 @@ export class QueryPanel {
         t('This command is only available for SQL connections.')
       );
       return;
+    }
+
+    const panelKey = `${connection.id}:${connection.database ?? ''}`;
+    if (initialSql === undefined) {
+      const existing = activeQueryPanels.get(panelKey);
+      if (existing) {
+        existing.panel.reveal(vscode.ViewColumn.Active);
+        return;
+      }
     }
 
     const panelId = randomUUID();
@@ -83,8 +93,12 @@ export class QueryPanel {
       }
     );
 
+    if (!activeQueryPanels.has(panelKey)) {
+      activeQueryPanels.set(panelKey, { panel, panelId });
+    }
+
     registerPanel(panel);
-    const pendingConfirms = new Map<string, { sql: string }>();
+    const pendingConfirms = new Map<string, { sql: string; sourceRequestId?: string }>();
     const client = getClient(connection.driver);
 
     const escapedInitialSql = escapeAttr(initialSql ?? 'SELECT 1');
@@ -109,17 +123,24 @@ export class QueryPanel {
       }
 
       if (message.type === 'ready') {
-        const schemaContext = await connectionService.withSql(connection.id, (options) =>
-          loadSchemaContext(client, options, connection.database?.trim())
-        );
-        panel.webview.postMessage({
-          type: 'schemaContext',
-          payload: {
-            panelId,
-            tables: schemaContext.tables,
-            columns: schemaContext.columns
-          }
-        });
+        try {
+          const schemaContext = await connectionService.withSql(connection.id, (options) =>
+            loadSchemaContext(client, options, connection.driver, connection.database?.trim())
+          );
+          panel.webview.postMessage({
+            type: 'schemaContext',
+            payload: {
+              panelId,
+              tables: schemaContext.tables,
+              columns: schemaContext.columns
+            }
+          });
+        } catch {
+          panel.webview.postMessage({
+            type: 'schemaContext',
+            payload: { panelId, tables: [], columns: {} }
+          });
+        }
         return;
       }
 
@@ -136,6 +157,7 @@ export class QueryPanel {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
+            requestId: pending.sourceRequestId,
             message: t('Destructive SQL execution cancelled.')
           });
           return;
@@ -147,7 +169,8 @@ export class QueryPanel {
           connection,
           pending.sql,
           panel.webview,
-          panelId
+          panelId,
+          pending.sourceRequestId
         );
         if (result) {
           allowedColumnsByPanelId.set(
@@ -161,6 +184,7 @@ export class QueryPanel {
       }
 
       if (message.type === 'fetchPage') {
+        const requestId = parseRequestId(message.requestId);
         try {
           const baseSql = lastSqlByPanelId.get(panelId) ?? initialSql ?? 'SELECT 1';
           const allowedColumns = allowedColumnsByPanelId.get(panelId) ?? [];
@@ -177,11 +201,12 @@ export class QueryPanel {
             30_000,
             t('Query timed out after 30s')
           );
-          panel.webview.postMessage({ type: 'pageResult', panelId, result });
+          panel.webview.postMessage({ type: 'pageResult', panelId, requestId, result });
         } catch (error) {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
+            requestId,
             message: error instanceof Error ? error.message : String(error)
           });
         }
@@ -198,11 +223,12 @@ export class QueryPanel {
       }
 
       const sql = String(message.sql ?? '');
+      const sourceRequestId = parseRequestId(message.requestId);
       lastSqlByPanelId.set(panelId, sql);
       const safety = analyzeSqlSafety(sql);
       if (safety.dangerous) {
         const requestId = randomUUID();
-        pendingConfirms.set(requestId, { sql });
+        pendingConfirms.set(requestId, { sql, sourceRequestId });
         panel.webview.postMessage({
           type: 'requestConfirm',
           panelId,
@@ -219,7 +245,8 @@ export class QueryPanel {
         connection,
         sql,
         panel.webview,
-        panelId
+        panelId,
+        sourceRequestId
       );
       if (result) {
         allowedColumnsByPanelId.set(
@@ -232,6 +259,9 @@ export class QueryPanel {
     });
 
     panel.onDidDispose(() => {
+      if (activeQueryPanels.get(panelKey)?.panel === panel) {
+        activeQueryPanels.delete(panelKey);
+      }
       unregisterQueryPanel(panelId);
       lastSqlByPanelId.delete(panelId);
       allowedColumnsByPanelId.delete(panelId);
@@ -245,7 +275,8 @@ async function executeAndReply(
   connection: ConnectionConfig,
   sql: string,
   webview: vscode.Webview,
-  panelId: string
+  panelId: string,
+  requestId?: string
 ): Promise<QueryResult | undefined> {
   try {
     const result = await withTimeout(
@@ -255,16 +286,21 @@ async function executeAndReply(
       30_000,
       t('Query timed out after 30s')
     );
-    webview.postMessage({ type: 'queryResult', panelId, result });
+    webview.postMessage({ type: 'queryResult', panelId, requestId, result });
     return result;
   } catch (error) {
     webview.postMessage({
       type: 'queryError',
       panelId,
+      requestId,
       message: error instanceof Error ? error.message : String(error)
     });
     return undefined;
   }
+}
+
+function parseRequestId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 function escapeAttr(value: string): string {
@@ -275,22 +311,76 @@ function escapeAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+/**
+ * Builds the single information_schema query that replaces the previous
+ * per-table `listColumns` fan-out (N+1). Exported for tests.
+ */
+export function buildSchemaColumnsQuery(
+  driver: SupportedDriver,
+  database: string
+): { sql: string; params: unknown[] } {
+  if (driver === 'postgresql') {
+    return {
+      sql:
+        "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, ordinal_position",
+      params: []
+    };
+  }
+  return {
+    sql:
+      'SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ? ORDER BY table_name, ordinal_position',
+    params: [database]
+  };
+}
+
+/**
+ * Groups the flat information_schema rows by table. MySQL returns the
+ * canonical uppercase column names, PostgreSQL lowercase; both are handled.
+ * Exported for tests.
+ */
+export function groupSchemaColumns(
+  tables: string[],
+  rows: Array<Record<string, unknown>>
+): Record<string, Array<{ name: string; dataType: string }>> {
+  const grouped = new Map<string, Array<{ name: string; dataType: string }>>();
+  for (const row of rows) {
+    const table = readSchemaField(row, 'table_name');
+    const name = readSchemaField(row, 'column_name');
+    if (!table || !name) {
+      continue;
+    }
+    const column = { name, dataType: readSchemaField(row, 'data_type') };
+    const existing = grouped.get(table);
+    if (existing) {
+      existing.push(column);
+    } else {
+      grouped.set(table, [column]);
+    }
+  }
+  return Object.fromEntries(tables.map((table) => [table, grouped.get(table) ?? []]));
+}
+
+function readSchemaField(row: Record<string, unknown>, field: string): string {
+  const value = row[field] ?? row[field.toUpperCase()];
+  return typeof value === 'string' ? value : value == null ? '' : String(value);
+}
+
 async function loadSchemaContext(
   client: DbClient,
   options: DbConnectOptions,
+  driver: SupportedDriver,
   database?: string
 ): Promise<{ tables: string[]; columns: Record<string, Array<{ name: string; dataType: string }>> }> {
   if (!database) {
     return { tables: [], columns: {} };
   }
 
-  const tables = await client.listTables(options, database);
-  const columns = Object.fromEntries(
-    await Promise.all(
-      tables.map(async (table) => [table, await client.listColumns(options, database, table)] as const)
-    )
-  );
-  return { tables, columns };
+  const columnsQuery = buildSchemaColumnsQuery(driver, database);
+  const [tables, columnsResult] = await Promise.all([
+    client.listTables(options, database),
+    client.executeQuery(options, columnsQuery.sql, columnsQuery.params)
+  ]);
+  return { tables, columns: groupSchemaColumns(tables, columnsResult.rows) };
 }
 
 function parsePaginationOptions(message: QueryMessage): RebuildSqlOptions {

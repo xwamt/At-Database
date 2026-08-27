@@ -33,5 +33,7 @@ node_modules/**/docs/**
 node_modules/**/coverage/**
 node_modules/**/benchmark/**
 node_modules/**/benchmarks/**
-!node_modules/
-!node_modules/**
+# Do not re-include node_modules wholesale: the trim rules above must stay
+# effective so a stray `vsce package` at the repo root cannot ship dev junk.
+# The official package:mcp/base flow reinstalls prod deps in a staging dir
+# (scripts/package-variant.mjs), which these rules only trim, never break.

@@ -3,6 +3,8 @@ import type { ConnectionConfig } from '../../src/config/schema';
 import {
   formatRedisCliOutput,
   parseCommandTokens,
+  REDIS_CLI_OUTPUT_MAX_CHARS,
+  REDIS_COLLECTION_PAGE_SIZE,
   REDIS_VALUE_MAX_BYTES,
   RedisClient,
   truncateString
@@ -39,10 +41,19 @@ function createClient(overrides: Record<string, unknown> = {}) {
     ttl: vi.fn(),
     get: vi.fn(),
     getBuffer: vi.fn(),
+    getrangeBuffer: vi.fn(),
+    strlen: vi.fn().mockResolvedValue(0),
     hgetall: vi.fn(),
+    hlen: vi.fn().mockResolvedValue(0),
+    hscan: vi.fn().mockResolvedValue(['0', []]),
+    llen: vi.fn().mockResolvedValue(0),
     lrange: vi.fn(),
+    scard: vi.fn().mockResolvedValue(0),
     smembers: vi.fn(),
+    sscan: vi.fn().mockResolvedValue(['0', []]),
+    zcard: vi.fn().mockResolvedValue(0),
     zrange: vi.fn(),
+    xlen: vi.fn().mockResolvedValue(0),
     xrange: vi.fn(),
     set: vi.fn().mockResolvedValue('OK'),
     hset: vi.fn().mockResolvedValue(1),
@@ -72,7 +83,7 @@ describe('RedisClient', () => {
     expect(client.disconnect).toHaveBeenCalledTimes(1);
   });
 
-  it('scanKeys uses SCAN MATCH pattern COUNT 100', async () => {
+  it('scanKeys uses SCAN MATCH pattern COUNT 500', async () => {
     const client = createClient({
       scan: vi.fn().mockResolvedValue(['42', ['user:1', 'user:2']])
     });
@@ -80,7 +91,7 @@ describe('RedisClient', () => {
 
     const result = await redisClient.scanKeys({ config: createConfig() }, 'user:*', '0');
 
-    expect(client.scan).toHaveBeenCalledWith('0', 'MATCH', 'user:*', 'COUNT', 100);
+    expect(client.scan).toHaveBeenCalledWith('0', 'MATCH', 'user:*', 'COUNT', 500);
     expect(result).toEqual({ cursor: '42', keys: ['user:1', 'user:2'] });
     expect(client.disconnect).toHaveBeenCalledTimes(1);
   });
@@ -89,6 +100,7 @@ describe('RedisClient', () => {
     const client = createClient({
       type: vi.fn().mockResolvedValue('string'),
       ttl: vi.fn().mockResolvedValue(120),
+      strlen: vi.fn().mockResolvedValue(5),
       getBuffer: vi.fn().mockResolvedValue(Buffer.from('hello'))
     });
     const redisClient = new RedisClient();
@@ -96,7 +108,9 @@ describe('RedisClient', () => {
     const detail = await redisClient.getKey({ config: createConfig() }, 'greeting');
 
     expect(client.type).toHaveBeenCalledWith('greeting');
+    expect(client.strlen).toHaveBeenCalledWith('greeting');
     expect(client.getBuffer).toHaveBeenCalledWith('greeting');
+    expect(client.getrangeBuffer).not.toHaveBeenCalled();
     expect(detail).toEqual({
       key: 'greeting',
       type: 'string',
@@ -108,40 +122,121 @@ describe('RedisClient', () => {
     });
   });
 
-  it('getKey reads hash values', async () => {
+  it('getKey reads hash values via HLEN + HSCAN', async () => {
     const client = createClient({
       type: vi.fn().mockResolvedValue('hash'),
       ttl: vi.fn().mockResolvedValue(-1),
-      hgetall: vi.fn().mockResolvedValue({ id: '1', name: 'Ada' })
+      hlen: vi.fn().mockResolvedValue(2),
+      hscan: vi.fn().mockResolvedValue(['0', ['id', '1', 'name', 'Ada']])
     });
     const redisClient = new RedisClient();
 
     const detail = await redisClient.getKey({ config: createConfig() }, 'user:1');
 
-    expect(client.hgetall).toHaveBeenCalledWith('user:1');
+    expect(client.hlen).toHaveBeenCalledWith('user:1');
+    expect(client.hscan).toHaveBeenCalledWith('user:1', '0', 'COUNT', REDIS_COLLECTION_PAGE_SIZE);
+    expect(client.hgetall).not.toHaveBeenCalled();
     expect(detail).toEqual({
       key: 'user:1',
       type: 'hash',
       value: { id: '1', name: 'Ada' },
       ttl: -1,
-      truncated: false
+      truncated: false,
+      elementCount: 2
     });
   });
 
-  it('getKey truncates values larger than 256KB', async () => {
-    const large = 'x'.repeat(REDIS_VALUE_MAX_BYTES + 10);
+  it('getKey reads oversized strings with GETRANGE instead of full GET', async () => {
+    const totalBytes = REDIS_VALUE_MAX_BYTES + 10;
     const client = createClient({
       type: vi.fn().mockResolvedValue('string'),
       ttl: vi.fn().mockResolvedValue(-1),
-      getBuffer: vi.fn().mockResolvedValue(Buffer.from(large))
+      strlen: vi.fn().mockResolvedValue(totalBytes),
+      getrangeBuffer: vi.fn().mockResolvedValue(Buffer.from('x'.repeat(REDIS_VALUE_MAX_BYTES)))
     });
     const redisClient = new RedisClient();
 
     const detail = await redisClient.getKey({ config: createConfig() }, 'large-key');
 
+    expect(client.getrangeBuffer).toHaveBeenCalledWith('large-key', 0, REDIS_VALUE_MAX_BYTES - 1);
+    expect(client.getBuffer).not.toHaveBeenCalled();
     expect(detail.truncated).toBe(true);
-    expect(detail.byteLength).toBe(Buffer.byteLength(large, 'utf8'));
-    expect((detail.value as string).length).toBeLessThan(large.length);
+    expect(detail.byteLength).toBe(totalBytes);
+    expect((detail.value as string).length).toBe(REDIS_VALUE_MAX_BYTES);
+  });
+
+  it('getKey marks hashes with more than 200 fields as truncated', async () => {
+    const page = Array.from({ length: 250 }, (_, index) => [`field-${index}`, `value-${index}`]).flat();
+    const client = createClient({
+      type: vi.fn().mockResolvedValue('hash'),
+      ttl: vi.fn().mockResolvedValue(-1),
+      hlen: vi.fn().mockResolvedValue(500),
+      hscan: vi.fn().mockResolvedValue(['17', page])
+    });
+    const redisClient = new RedisClient();
+
+    const detail = await redisClient.getKey({ config: createConfig() }, 'big-hash');
+
+    expect(detail.truncated).toBe(true);
+    expect(detail.elementCount).toBe(500);
+    expect(Object.keys(detail.value as Record<string, string>)).toHaveLength(REDIS_COLLECTION_PAGE_SIZE);
+    // Collection stops after the first page already contains 200 fields.
+    expect(client.hscan).toHaveBeenCalledTimes(1);
+  });
+
+  it('getKey reads lists with LLEN + bounded LRANGE and marks overflow as truncated', async () => {
+    const page = Array.from({ length: REDIS_COLLECTION_PAGE_SIZE }, (_, index) => `item-${index}`);
+    const client = createClient({
+      type: vi.fn().mockResolvedValue('list'),
+      ttl: vi.fn().mockResolvedValue(-1),
+      llen: vi.fn().mockResolvedValue(300),
+      lrange: vi.fn().mockResolvedValue(page)
+    });
+    const redisClient = new RedisClient();
+
+    const detail = await redisClient.getKey({ config: createConfig() }, 'big-list');
+
+    expect(client.lrange).toHaveBeenCalledWith('big-list', 0, REDIS_COLLECTION_PAGE_SIZE - 1);
+    expect(detail.truncated).toBe(true);
+    expect(detail.elementCount).toBe(300);
+    expect(detail.value as string[]).toHaveLength(REDIS_COLLECTION_PAGE_SIZE);
+  });
+
+  it('getKey reads sets with SCARD + SSCAN instead of SMEMBERS', async () => {
+    const page = Array.from({ length: 250 }, (_, index) => `member-${index}`);
+    const client = createClient({
+      type: vi.fn().mockResolvedValue('set'),
+      ttl: vi.fn().mockResolvedValue(-1),
+      scard: vi.fn().mockResolvedValue(250),
+      sscan: vi.fn().mockResolvedValue(['0', page])
+    });
+    const redisClient = new RedisClient();
+
+    const detail = await redisClient.getKey({ config: createConfig() }, 'big-set');
+
+    expect(client.sscan).toHaveBeenCalledWith('big-set', '0', 'COUNT', REDIS_COLLECTION_PAGE_SIZE);
+    expect(client.smembers).not.toHaveBeenCalled();
+    expect(detail.truncated).toBe(true);
+    expect(detail.elementCount).toBe(250);
+    expect(detail.value as string[]).toHaveLength(REDIS_COLLECTION_PAGE_SIZE);
+  });
+
+  it('getKey reads zsets with ZCARD + bounded ZRANGE', async () => {
+    const page = Array.from({ length: REDIS_COLLECTION_PAGE_SIZE }, (_, index) => [`member-${index}`, String(index)]).flat();
+    const client = createClient({
+      type: vi.fn().mockResolvedValue('zset'),
+      ttl: vi.fn().mockResolvedValue(-1),
+      zcard: vi.fn().mockResolvedValue(250),
+      zrange: vi.fn().mockResolvedValue(page)
+    });
+    const redisClient = new RedisClient();
+
+    const detail = await redisClient.getKey({ config: createConfig() }, 'big-zset');
+
+    expect(client.zrange).toHaveBeenCalledWith('big-zset', 0, REDIS_COLLECTION_PAGE_SIZE - 1, 'WITHSCORES');
+    expect(detail.truncated).toBe(true);
+    expect(detail.elementCount).toBe(250);
+    expect(detail.value as Array<{ member: string; score: number }>).toHaveLength(REDIS_COLLECTION_PAGE_SIZE);
   });
 
   it('setKey writes string and hash values', async () => {
@@ -292,6 +387,42 @@ describe('RedisClient', () => {
     const res = await redisClient.executeRawCommand({ config: createConfig() }, 'FOOBAR');
     expect(res).toBe('(error) ERR unknown command');
   });
+
+  it('executeRawCommand rejects KEYS and suggests SCAN', async () => {
+    const client = createClient();
+    const redisClient = new RedisClient();
+
+    await expect(
+      redisClient.executeRawCommand({ config: createConfig() }, 'KEYS *')
+    ).rejects.toThrow(/SCAN/);
+    expect(client.call).not.toHaveBeenCalled();
+    expect(client.connect).not.toHaveBeenCalled();
+  });
+
+  it('executeRawCommand rejects destructive and blocking commands', async () => {
+    const client = createClient();
+    const redisClient = new RedisClient();
+    const options = { config: createConfig() };
+
+    await expect(redisClient.executeRawCommand(options, 'FLUSHALL')).rejects.toThrow(/blocked/i);
+    await expect(redisClient.executeRawCommand(options, 'flushdb')).rejects.toThrow(/blocked/i);
+    await expect(redisClient.executeRawCommand(options, 'MONITOR')).rejects.toThrow(/blocked/i);
+    await expect(redisClient.executeRawCommand(options, 'DEBUG SLEEP 10')).rejects.toThrow(/blocked/i);
+    await expect(redisClient.executeRawCommand(options, 'SHUTDOWN')).rejects.toThrow(/blocked/i);
+    await expect(redisClient.executeRawCommand(options, 'CONFIG RESETSTAT')).rejects.toThrow(/blocked/i);
+    expect(client.call).not.toHaveBeenCalled();
+  });
+
+  it('executeRawCommand still allows safe CONFIG subcommands', async () => {
+    const client = createClient({
+      call: vi.fn().mockResolvedValue(['maxmemory', '0'])
+    });
+    const redisClient = new RedisClient();
+
+    const res = await redisClient.executeRawCommand({ config: createConfig() }, 'CONFIG GET maxmemory');
+    expect(client.call).toHaveBeenCalledWith('CONFIG', 'GET', 'maxmemory');
+    expect(res).toBe('1) "maxmemory"\n2) "0"');
+  });
 });
 
 describe('truncateString', () => {
@@ -313,6 +444,19 @@ describe('parseCommandTokens & formatRedisCliOutput', () => {
     expect(formatRedisCliOutput('OK')).toBe('OK');
     expect(formatRedisCliOutput(['a', 'b'])).toBe('1) "a"\n2) "b"');
     expect(formatRedisCliOutput([])).toBe('(empty array)');
+  });
+
+  it('truncates CLI output above the character limit', () => {
+    const huge = 'x'.repeat(REDIS_CLI_OUTPUT_MAX_CHARS + 200_000);
+    const output = formatRedisCliOutput(huge);
+
+    expect(output).toContain('output truncated');
+    expect(output.length).toBeLessThan(REDIS_CLI_OUTPUT_MAX_CHARS + 200);
+  });
+
+  it('leaves CLI output below the character limit untouched', () => {
+    const output = formatRedisCliOutput('small value');
+    expect(output).toBe('"small value"');
   });
 });
 

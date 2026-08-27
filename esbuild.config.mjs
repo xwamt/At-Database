@@ -44,15 +44,16 @@ const common = {
 };
 const vuePlugin = vue3();
 
-const webviewEntries = [
-  ['webview/connection-form/main.ts', 'dist/webview/connection-form.js'],
-  ['webview/query-workspace/main.ts', 'dist/webview/query-workspace.js'],
-  ['webview/table-structure/main.ts', 'dist/webview/table-structure.js'],
-  ['webview/table-data/main.ts', 'dist/webview/table-data.js'],
-  ['webview/redis-browser/main.ts', 'dist/webview/redis-browser.js'],
-  ['webview/slow-query/main.ts', 'dist/webview/slow-query.js'],
-  ['webview/schema-diff/main.ts', 'dist/webview/schema-diff.js']
-];
+// Keys become the output file names in dist/webview (see entryNames below).
+const webviewEntryPoints = {
+  'connection-form': 'webview/connection-form/main.ts',
+  'query-workspace': 'webview/query-workspace/main.ts',
+  'table-structure': 'webview/table-structure/main.ts',
+  'table-data': 'webview/table-data/main.ts',
+  'redis-browser': 'webview/redis-browser/main.ts',
+  'slow-query': 'webview/slow-query/main.ts',
+  'schema-diff': 'webview/schema-diff/main.ts'
+};
 
 const extensionPlugins = mcpEnabled ? [] : [stubMcpHubPlugin()];
 
@@ -66,16 +67,20 @@ const contextConfigs = [
     external: ['vscode', 'pg', 'mysql2', 'ssh2', 'ioredis'],
     plugins: extensionPlugins
   }),
-  ...webviewEntries.map(([entry, outfile]) =>
-    esbuild.context({
-      ...common,
-      entryPoints: [entry],
-      outfile,
-      platform: 'browser',
-      format: 'iife',
-      plugins: [vuePlugin]
-    })
-  )
+  // Single ESM context with code splitting: shared code (Vue, grid, theme)
+  // is emitted once into dist/webview/chunks instead of duplicated into
+  // every IIFE bundle, and dynamic imports become lazy-loaded chunks.
+  esbuild.context({
+    ...common,
+    entryPoints: webviewEntryPoints,
+    outdir: 'dist/webview',
+    entryNames: '[name]',
+    chunkNames: 'chunks/[name]-[hash]',
+    platform: 'browser',
+    format: 'esm',
+    splitting: true,
+    plugins: [vuePlugin]
+  })
 ];
 
 const contexts = await Promise.all(contextConfigs);

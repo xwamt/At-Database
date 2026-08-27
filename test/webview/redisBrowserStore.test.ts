@@ -119,6 +119,48 @@ describe('redisBrowser store', () => {
     expect(store.pubSubMessages).toEqual([]);
   });
 
+  it('appends pubsub messages oldest-first with stable incrementing ids', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({ panelId: 'p-pubsub-ids', connectionId: 'c1', connectionLabel: 'Redis' });
+
+    store.addPubSubMessage({ channel: 'a', message: 'first', timestamp: 1 });
+    store.addPubSubMessage({ channel: 'a', message: 'second', timestamp: 2 });
+
+    expect(store.pubSubMessages.map((m) => m.message)).toEqual(['first', 'second']);
+    expect(store.pubSubMessages[0].id).toBeLessThan(store.pubSubMessages[1].id);
+  });
+
+  it('caps the pubsub buffer at 500, dropping the oldest messages', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({ panelId: 'p-pubsub-cap', connectionId: 'c1', connectionLabel: 'Redis' });
+
+    for (let i = 0; i < 505; i++) {
+      store.addPubSubMessage({ channel: 'a', message: `msg-${i}`, timestamp: i });
+    }
+
+    expect(store.pubSubMessages).toHaveLength(500);
+    expect(store.pubSubMessages[0].message).toBe('msg-5');
+    expect(store.pubSubMessages.at(-1)?.message).toBe('msg-504');
+  });
+
+  it('keeps key detail values by reference without deep-proxying them', () => {
+    const store = useRedisBrowserStore();
+    store.initialize({ panelId: 'p-raw', connectionId: 'c1', connectionLabel: 'Redis' });
+
+    const bigValue = Array.from({ length: 3 }, (_, i) => ({ member: `m${i}`, score: i }));
+    store.applyKeyDetail({
+      panelId: 'p-raw',
+      key: 'zset:big',
+      keyType: 'zset',
+      value: bigValue,
+      ttl: -1,
+      truncated: false
+    });
+
+    // markRaw + shallowRef keep the payload identity intact (no reactive proxy).
+    expect(store.detail?.value).toBe(bigValue);
+  });
+
   it('switches database and computes keyTree', () => {
     const store = useRedisBrowserStore();
     store.initialize({

@@ -47,7 +47,9 @@ export interface DrawCanvasDataGridOptions {
   hoverCell: CanvasHoverCell | null;
   isScrolling: boolean;
   editingCell: CanvasEditingCell | null;
-  searchMatchKeys: ReadonlySet<string>;
+  searchMatchKeys: ReadonlySet<number>;
+  /** Stride used to derive numeric search-match keys; pass the source column count. */
+  searchMatchColumnCount?: number;
   currentSearchMatch: CanvasSearchMatch | null;
   formatCell: (value: CellValue, columnIndex: number) => string;
   isRowActive: (rowIndex: number) => boolean;
@@ -76,6 +78,20 @@ interface CanvasRenderState {
 }
 
 const canvasRenderStateCache = new WeakMap<HTMLCanvasElement, CanvasRenderState>();
+let canvasRenderStateEpoch = 0;
+
+/**
+ * Drops all cached fonts/theme colors so the next draw re-resolves them from
+ * computed styles. Call when the VS Code theme (or canvas font) changes.
+ */
+export function invalidateCanvasRenderStateCache(): void {
+  canvasRenderStateEpoch += 1;
+}
+
+/** Numeric key identifying one cell inside the search-match set. */
+export function canvasSearchMatchKey(displayRow: number, columnIndex: number, columnCount: number): number {
+  return displayRow * columnCount + columnIndex;
+}
 
 function setCanvasNumericVariant(ctx: CanvasRenderingContext2D, value: "normal" | "tabular-nums") {
   const numericCtx = ctx as NumericCanvasContext;
@@ -93,6 +109,19 @@ export function clearFitCanvasTextCache(): void {
   fitCanvasTextCache.clear();
 }
 
+function storeFitCanvasText(cacheKey: string, value: string): void {
+  if (fitCanvasTextCache.size >= FIT_CANVAS_TEXT_CACHE_MAX) {
+    // Evict the oldest half instead of clearing everything so hot entries survive.
+    let toRemove = FIT_CANVAS_TEXT_CACHE_MAX >> 1;
+    for (const key of fitCanvasTextCache.keys()) {
+      fitCanvasTextCache.delete(key);
+      toRemove -= 1;
+      if (toRemove <= 0) break;
+    }
+  }
+  fitCanvasTextCache.set(cacheKey, value);
+}
+
 function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
   if (maxWidth <= 0) return "";
   const font = ctx.font;
@@ -100,8 +129,7 @@ function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
   const cached = fitCanvasTextCache.get(cacheKey);
   if (cached !== undefined) return cached;
   if (ctx.measureText(text).width <= maxWidth) {
-    if (fitCanvasTextCache.size >= FIT_CANVAS_TEXT_CACHE_MAX) fitCanvasTextCache.clear();
-    fitCanvasTextCache.set(cacheKey, text);
+    storeFitCanvasText(cacheKey, text);
     return text;
   }
   const ellipsis = "...";
@@ -114,8 +142,7 @@ function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
     else high = mid - 1;
   }
   const result = text.slice(0, low) + ellipsis;
-  if (fitCanvasTextCache.size >= FIT_CANVAS_TEXT_CACHE_MAX) fitCanvasTextCache.clear();
-  fitCanvasTextCache.set(cacheKey, result);
+  storeFitCanvasText(cacheKey, result);
   return result;
 }
 
@@ -155,11 +182,13 @@ function crispCanvasLine(value: number, dpr: number): number {
 }
 
 function resolveCanvasRenderState(canvas: HTMLCanvasElement, isDark: boolean, styleKey?: string): CanvasRenderState {
-  const canvasStyle = getComputedStyle(canvas);
-  const cacheKey = `${styleKey ?? "default"}:${isDark ? "dark" : "light"}:${canvasStyle.fontFamily}:${canvasStyle.fontSize}`;
+  // The cache key intentionally avoids getComputedStyle so cached draws stay
+  // style-resolution free; callers invalidate via invalidateCanvasRenderStateCache().
+  const cacheKey = `${canvasRenderStateEpoch}:${styleKey ?? "default"}:${isDark ? "dark" : "light"}`;
   const cached = canvasRenderStateCache.get(canvas);
   if (cached?.cacheKey === cacheKey) return cached;
 
+  const canvasStyle = getComputedStyle(canvas);
   const fontFamily = canvasStyle.fontFamily || `"Geist Variable Tabular", "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`;
   const fontSize = Number.parseFloat(canvasStyle.fontSize) || 13;
   const lineHeight = canvasStyle.lineHeight;
@@ -261,7 +290,10 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions) {
   const contentStart = Math.max(0, scrollLeft - rowNumberWidth);
   const firstCol = firstVisibleColumn(offsets, contentStart);
   const columnOffset = offsets[firstCol] ?? 0;
-  const paintSearchMatches = !isScrolling && searchMatchKeys.size > 0;
+  const searchKeyStride =
+    options.searchMatchColumnCount ??
+    (visibleColumnIndexes.length > 0 ? Math.max(...visibleColumnIndexes) + 1 : 0);
+  const paintSearchMatches = !isScrolling && searchMatchKeys.size > 0 && searchKeyStride > 0;
   const rowNumberBorderX = crispCanvasLine(rowNumberWidth - 1, dpr);
   const rowNumberTextX = alignCanvasPixel(Math.max(0, rowNumberWidth - 1) / 2, dpr);
   const rowTextOffsetY = alignCanvasPixel(CANVAS_DATA_GRID_ROW_HEIGHT / 2, dpr);
@@ -314,7 +346,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions) {
         const isDirtyCell = item.isDirtyCol[actualColIdx];
         const selectedFillVisual = rowSelectionVisual || selectedCell;
         const selectedBorderVisual = rowSelectionVisual || selectedCell;
-        const isSearchMatch = paintSearchMatches && searchMatchKeys.has(`cell:${item.displayIndex}:${actualColIdx}`);
+        const isSearchMatch = paintSearchMatches && searchMatchKeys.has(canvasSearchMatchKey(item.displayIndex, actualColIdx, searchKeyStride));
         const isCurrentSearchMatch = paintSearchMatches && currentSearchMatch?.displayRow === item.displayIndex && currentSearchMatch.col === actualColIdx;
         const clippedX = Math.max(x, rowNumberWidth);
         const cellPaintWidth = colWidth - Math.max(0, clippedX - x);
@@ -350,10 +382,6 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions) {
         ctx.lineTo(Math.min(width, clippedX + cellPaintWidth), rowBorderY);
         ctx.stroke();
 
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(clippedX, y, Math.min(cellPaintWidth, width - clippedX), CANVAS_DATA_GRID_ROW_HEIGHT);
-        ctx.clip();
         const value = item.data[actualColIdx];
         ctx.textAlign = "left";
         ctx.fillStyle = value === null ? theme.mutedForeground : theme.foreground;
@@ -363,19 +391,31 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions) {
         const paddedMaxWidth = Math.max(0, x + colWidth - textLeft - 12);
         const isEditingThisCell = editingCell?.rowId === item.id && editingCell.col === actualColIdx;
         const displayText = isEditingThisCell ? "" : formatCell(value, actualColIdx);
-        const needsTruncation = ctx.measureText(displayText).width > paddedMaxWidth;
+        const needsTruncation = displayText !== "" && ctx.measureText(displayText).width > paddedMaxWidth;
         const textMaxWidth = needsTruncation ? Math.max(0, x + colWidth - textLeft) : paddedMaxWidth;
         const text = isEditingThisCell ? displayText : fitCanvasText(ctx, displayText, textMaxWidth - 12);
-        ctx.fillText(text, textLeft, textY);
-        if (item.isDeleted && text) {
-          const textWidth = Math.min(ctx.measureText(text).width, textMaxWidth);
-          ctx.strokeStyle = theme.foreground;
-          ctx.beginPath();
-          ctx.moveTo(textLeft, textY);
-          ctx.lineTo(alignCanvasPixel(textLeft + textWidth, dpr), textY);
-          ctx.stroke();
+        if (text) {
+          // fitCanvasText guarantees the text fits within the cell, so a clip is
+          // only required when the cell is partially hidden behind the row-number
+          // gutter and the text could bleed into it.
+          const needsClip = x < rowNumberWidth;
+          if (needsClip) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(clippedX, y, Math.min(cellPaintWidth, width - clippedX), CANVAS_DATA_GRID_ROW_HEIGHT);
+            ctx.clip();
+          }
+          ctx.fillText(text, textLeft, textY);
+          if (item.isDeleted) {
+            const textWidth = Math.min(ctx.measureText(text).width, textMaxWidth);
+            ctx.strokeStyle = theme.foreground;
+            ctx.beginPath();
+            ctx.moveTo(textLeft, textY);
+            ctx.lineTo(alignCanvasPixel(textLeft + textWidth, dpr), textY);
+            ctx.stroke();
+          }
+          if (needsClip) ctx.restore();
         }
-        ctx.restore();
         setCanvasNumericVariant(ctx, "normal");
         ctx.font = normalFont;
 

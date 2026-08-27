@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { onMounted, computed, ref } from 'vue';
+import { onMounted, computed, ref, defineAsyncComponent } from 'vue';
 import { Terminal, Filter, AlertTriangle } from '@lucide/vue';
 import '../theme/ide-variables.css';
 import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.vue';
-import SqlConsole from '../components/dbx/SqlConsole.vue';
 import ColumnFilterPopover from '../components/dbx/ColumnFilterPopover.vue';
 import TablePropertyDrawer from '../components/dbx/TablePropertyDrawer.vue';
 import type { PendingGridChange } from '../lib/dbx/gridEditState';
 import type { TableStructure } from '../../src/db/types';
 import { t } from '../i18n';
+
+// Lazily loaded so CodeMirror + sql-formatter stay out of the table-data
+// entry bundle until the user actually opens the SQL console.
+const SqlConsole = defineAsyncComponent(() => import('../components/dbx/SqlConsole.vue'));
 
 interface VsCodeApi {
   postMessage(message: unknown): void;

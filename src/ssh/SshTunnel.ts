@@ -1,8 +1,14 @@
 import { createServer, type Server } from 'node:net';
-import { Client } from 'ssh2';
+import type { Client } from 'ssh2';
 import type { ConnectionConfig } from '../config/schema';
 import { buildSshConnectConfig, type HostKeyPrompts, type SshSecretProvider } from './sshConnect';
 import type { HostKeyStore } from './HostKeyStore';
+
+/** Loads ssh2 lazily so the extension host does not pay for it until a tunnel opens. */
+async function createDefaultClient(): Promise<Client> {
+  const { Client: Ssh2Client } = await import('ssh2');
+  return new Ssh2Client();
+}
 
 export interface SshTunnelDeps {
   secrets: SshSecretProvider;
@@ -68,8 +74,7 @@ export class SshTunnel {
       deps.prompts
     );
 
-    const createClient = deps.createClient ?? (() => new Client());
-    const client = createClient();
+    const client = deps.createClient ? deps.createClient() : await createDefaultClient();
     this.client = client;
 
     client.on('close', () => {
@@ -79,10 +84,13 @@ export class SshTunnel {
       }
     });
 
+    const connectConfig =
+      sshConfig.readyTimeout === undefined ? { ...sshConfig, readyTimeout: 10_000 } : sshConfig;
+
     await new Promise<void>((resolve, reject) => {
       client.once('ready', resolve);
       client.once('error', reject);
-      client.connect(sshConfig);
+      client.connect(connectConfig);
     });
 
     const buildServer = deps.createServer ?? createServer;

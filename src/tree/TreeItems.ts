@@ -36,6 +36,22 @@ export class ConnectionTreeItem extends vscode.TreeItem {
   }
 }
 
+/**
+ * Non-collapsible placeholder shown as the only child of a node whose load
+ * failed. Rendering it instead of firing a tree refresh keeps a failing
+ * connection from looping getChildren forever. Its contextValue matches no
+ * menu contribution or command binding on purpose.
+ */
+export class ErrorTreeItem extends vscode.TreeItem {
+  constructor(parentId: string, message: string) {
+    super(message, vscode.TreeItemCollapsibleState.None);
+    this.contextValue = 'errorItem';
+    this.id = `error:${parentId}`;
+    this.tooltip = message;
+    this.iconPath = new vscode.ThemeIcon('error');
+  }
+}
+
 export class DatabaseTreeItem extends vscode.TreeItem {
   constructor(
     public readonly connectionId: string,

@@ -60,7 +60,7 @@ export function renderWebviewHtml(
   <div id="app"></div>
   ${bodyExtra}
   ${stringsScript}
-  <script nonce="${nonce}" src="${webview.asWebviewUri(asset.script)}"></script>
+  <script type="module" nonce="${nonce}" src="${webview.asWebviewUri(asset.script)}"></script>
 </body>
 </html>`;
 }

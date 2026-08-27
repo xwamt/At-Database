@@ -17,6 +17,19 @@ interface InternalNode {
   childrenMap: Map<string, InternalNode>;
 }
 
+// Module-level collator: creating one per comparison (localeCompare with
+// options) is a hot spot when sorting large key sets.
+const keyNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function compareTreeNodes(a: RedisKeyTreeNode, b: RedisKeyTreeNode): number {
+  const aHasChildren = a.children.length > 0;
+  const bHasChildren = b.children.length > 0;
+  if (aHasChildren !== bHasChildren) {
+    return aHasChildren ? -1 : 1; // Folders first
+  }
+  return keyNameCollator.compare(a.name, b.name);
+}
+
 export function buildRedisKeyTree(keys: string[], separator = ':'): RedisKeyTreeNode[] {
   const rootMap = new Map<string, InternalNode>();
 
@@ -55,14 +68,7 @@ export function buildRedisKeyTree(keys: string[], separator = ':'): RedisKeyTree
   function convert(internal: InternalNode): RedisKeyTreeNode {
     const children = Array.from(internal.childrenMap.values())
       .map(convert)
-      .sort((a, b) => {
-        const aHasChildren = a.children.length > 0;
-        const bHasChildren = b.children.length > 0;
-        if (aHasChildren !== bHasChildren) {
-          return aHasChildren ? -1 : 1; // Folders first
-        }
-        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-      });
+      .sort(compareTreeNodes);
 
     const childrenKeyCount = children.reduce((sum, child) => sum + child.keyCount, 0);
     const keyCount = (internal.isKey ? 1 : 0) + childrenKeyCount;
@@ -80,12 +86,5 @@ export function buildRedisKeyTree(keys: string[], separator = ':'): RedisKeyTree
 
   return Array.from(rootMap.values())
     .map(convert)
-    .sort((a, b) => {
-      const aHasChildren = a.children.length > 0;
-      const bHasChildren = b.children.length > 0;
-      if (aHasChildren !== bHasChildren) {
-        return aHasChildren ? -1 : 1; // Folders first
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-    });
+    .sort(compareTreeNodes);
 }

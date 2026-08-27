@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, markRaw, ref, shallowRef } from 'vue';
 import { buildRedisKeyTree, type RedisKeyTreeNode } from '../utils/redisKeyTree';
 
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream';
@@ -43,6 +43,11 @@ export interface RedisPubSubMessagePayload {
   pattern?: string;
   message: string;
   timestamp: number;
+}
+
+export interface RedisPubSubMessageItem extends RedisPubSubMessagePayload {
+  /** Stable auto-incrementing id used as a render key. */
+  id: number;
 }
 
 export interface RedisErrorMessage {
@@ -89,19 +94,22 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
   const viewMode = ref<'tree' | 'flat'>('tree');
   const expandedFolders = ref<Set<string>>(new Set());
   const pattern = ref('*');
-  const keys = ref<string[]>([]);
+  // Key lists and value details can be large; track them by reference only.
+  const keys = shallowRef<string[]>([]);
   const cursor = ref('0');
   const selectedKey = ref('');
-  const detail = ref<RedisKeyDetailState | null>(null);
+  const detail = shallowRef<RedisKeyDetailState | null>(null);
   const loading = ref(false);
   const error = ref('');
 
   const keyTree = computed(() => buildRedisKeyTree(keys.value));
 
   // Pub/Sub state
+  const MAX_PUBSUB_MESSAGES = 500;
+  let pubSubMessageSeq = 0;
   const subscribedChannels = ref<string[]>([]);
   const subscribedPatterns = ref<string[]>([]);
-  const pubSubMessages = ref<RedisPubSubMessagePayload[]>([]);
+  const pubSubMessages = ref<RedisPubSubMessageItem[]>([]);
 
   // Slow log state
   const slowLogs = ref<RedisSlowLogItem[]>([]);
@@ -215,7 +223,8 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     loading.value = false;
     error.value = '';
     selectedKey.value = payload.key;
-    detail.value = {
+    // Values can be huge (lists, streams, binary blobs); never proxy them.
+    detail.value = markRaw({
       key: payload.key,
       keyType: payload.keyType,
       value: payload.value,
@@ -223,7 +232,7 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
       truncated: payload.truncated,
       display: payload.display,
       byteLength: payload.byteLength
-    };
+    });
   }
 
   function applyError(payload: RedisErrorMessage): void {
@@ -249,9 +258,12 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
   }
 
   function addPubSubMessage(msg: RedisPubSubMessagePayload): void {
-    pubSubMessages.value.unshift(msg);
-    if (pubSubMessages.value.length > 500) {
-      pubSubMessages.value.pop();
+    // Append (oldest first) so existing rows keep stable ids; views render reversed.
+    pubSubMessageSeq += 1;
+    pubSubMessages.value.push({ ...msg, id: pubSubMessageSeq });
+    const overflow = pubSubMessages.value.length - MAX_PUBSUB_MESSAGES;
+    if (overflow > 0) {
+      pubSubMessages.value.splice(0, overflow);
     }
   }
 

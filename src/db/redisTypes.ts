@@ -36,6 +36,8 @@ export interface RedisKeyDetail {
   /** Present for string values that contain non-text bytes. */
   display?: RedisStringDisplay;
   byteLength?: number;
+  /** Total number of elements in the collection; may exceed the number of elements in `value` when truncated. */
+  elementCount?: number;
 }
 
 export interface RedisScanResult {

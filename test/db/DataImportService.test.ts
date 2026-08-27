@@ -16,10 +16,10 @@ describe('DataImportService', () => {
     expect(rows[1]).toEqual(['2', 'Bob "The Pro"', 'Line 1\nLine 2']);
   });
 
-  it('imports CSV rows in batches into database table with database override', async () => {
-    const executeQueryMock = vi.fn().mockResolvedValue({ columns: [], rows: [] });
+  it('imports CSV rows in batches via executeUpdate with database override', async () => {
+    const executeUpdateMock = vi.fn().mockResolvedValue(1);
     const mockClient: DbClient = {
-      executeQuery: executeQueryMock
+      executeUpdate: executeUpdateMock
     } as any;
 
     const withSqlMock = vi.fn(async (_id, fn, _overrides) => fn({} as any));
@@ -36,6 +36,56 @@ describe('DataImportService', () => {
     expect(result.totalRows).toBe(3);
     expect(result.importedRows).toBe(3);
     expect(result.errors).toEqual([]);
-    expect(executeQueryMock).toHaveBeenCalledTimes(2); // 2 batches (2 + 1)
+    expect(executeUpdateMock).toHaveBeenCalledTimes(2); // 2 batches (2 + 1)
+    expect(executeUpdateMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining('INSERT INTO `users` (`id`, `name`) VALUES'),
+      []
+    );
+  });
+
+  it('defaults to a batch size of 500', async () => {
+    const executeUpdateMock = vi.fn().mockResolvedValue(1);
+    const mockClient: DbClient = {
+      executeUpdate: executeUpdateMock
+    } as any;
+
+    const mockConnectionService = {
+      withSql: vi.fn(async (_id, fn) => fn({} as any))
+    } as unknown as ConnectionService;
+
+    const service = new DataImportService(mockConnectionService, () => mockClient);
+    const rows = Array.from({ length: 501 }, (_, i) => `${i},name-${i}`).join('\n');
+    const csv = `id,name\n${rows}`;
+
+    const result = await service.importCsv('c1', 'mysql', 'app', 'users', csv);
+
+    expect(result.totalRows).toBe(501);
+    expect(result.importedRows).toBe(501);
+    expect(executeUpdateMock).toHaveBeenCalledTimes(2); // 500 + 1
+  });
+
+  it('records errors for failing batches and continues with the rest', async () => {
+    const executeUpdateMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('duplicate key'))
+      .mockResolvedValue(1);
+    const mockClient: DbClient = {
+      executeUpdate: executeUpdateMock
+    } as any;
+
+    const mockConnectionService = {
+      withSql: vi.fn(async (_id, fn) => fn({} as any))
+    } as unknown as ConnectionService;
+
+    const service = new DataImportService(mockConnectionService, () => mockClient);
+    const csv = `id,name\n1,Alice\n2,Bob\n3,Charlie`;
+
+    const result = await service.importCsv('c1', 'mysql', 'app', 'users', csv, 2);
+
+    expect(result.totalRows).toBe(3);
+    expect(result.importedRows).toBe(1); // second batch only
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toEqual({ row: 1, error: 'duplicate key' });
   });
 });

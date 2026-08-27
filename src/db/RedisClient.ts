@@ -12,6 +12,16 @@ import type {
 } from './redisTypes';
 
 export const REDIS_VALUE_MAX_BYTES = 256 * 1024;
+/** Maximum number of collection elements (hash fields, list/set members, zset entries) loaded per key read. */
+export const REDIS_COLLECTION_PAGE_SIZE = 200;
+/** Maximum number of stream entries loaded per key read. */
+export const REDIS_STREAM_PAGE_SIZE = 100;
+/** Maximum number of characters returned by the CLI output formatter. */
+export const REDIS_CLI_OUTPUT_MAX_CHARS = 1_000_000;
+const REDIS_COMMAND_TIMEOUT_MS = 10_000;
+
+/** Commands rejected by the Redis console because they block or destroy the server. */
+const REDIS_BLOCKED_CLI_COMMANDS = new Set(['KEYS', 'FLUSHALL', 'FLUSHDB', 'MONITOR', 'SHUTDOWN', 'DEBUG']);
 
 export type RedisConnectOptions = DbConnectOptions;
 
@@ -29,6 +39,7 @@ export function createRedis(options: ResolvedConnectOptions): Redis {
     username: config.username || undefined,
     db: Number(config.database ?? 0),
     connectTimeout: timeoutMs ?? 10_000,
+    commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
     maxRetriesPerRequest: 0,
     lazyConnect: true,
     ...(config.ssl ? { tls: {} } : {})
@@ -110,7 +121,7 @@ export class RedisClient {
       const allKeys: string[] = [];
       let cursor = '0';
       do {
-        const [nextCursor, keys] = await session.client.scan(cursor, 'MATCH', pattern, 'COUNT', 250);
+        const [nextCursor, keys] = await session.client.scan(cursor, 'MATCH', pattern, 'COUNT', 1000);
         allKeys.push(...keys);
         cursor = nextCursor;
         if (allKeys.length >= maxKeys) {
@@ -130,7 +141,7 @@ export class RedisClient {
   ): Promise<RedisScanResult> {
     const session = await this.connect(options);
     try {
-      const [nextCursor, keys] = await session.client.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+      const [nextCursor, keys] = await session.client.scan(cursor, 'MATCH', pattern, 'COUNT', 500);
       return { cursor: nextCursor, keys };
     } finally {
       await this.release(session);
@@ -273,9 +284,21 @@ export class RedisClient {
     client: Redis,
     key: string,
     type: RedisValueType
-  ): Promise<Pick<RedisKeyDetail, 'type' | 'value' | 'truncated' | 'display' | 'byteLength'>> {
+  ): Promise<Pick<RedisKeyDetail, 'type' | 'value' | 'truncated' | 'display' | 'byteLength' | 'elementCount'>> {
     switch (type) {
       case 'string': {
+        const totalBytes = await client.strlen(key);
+        if (totalBytes > REDIS_VALUE_MAX_BYTES) {
+          const slice = await client.getrangeBuffer(key, 0, REDIS_VALUE_MAX_BYTES - 1);
+          const normalized = normalizeRedisString(slice);
+          return {
+            type,
+            value: normalized.value,
+            truncated: true,
+            display: normalized.display,
+            byteLength: totalBytes
+          };
+        }
         const raw = await client.getBuffer(key);
         const normalized = normalizeRedisString(raw);
         return {
@@ -287,29 +310,83 @@ export class RedisClient {
         };
       }
       case 'hash': {
-        const raw = await client.hgetall(key);
+        const total = await client.hlen(key);
+        const raw: Record<string, string> = {};
+        let fieldCount = 0;
+        let cursor = '0';
+        do {
+          const [nextCursor, entries] = await client.hscan(key, cursor, 'COUNT', REDIS_COLLECTION_PAGE_SIZE);
+          for (let index = 0; index < entries.length; index += 2) {
+            if (fieldCount >= REDIS_COLLECTION_PAGE_SIZE) {
+              break;
+            }
+            const field = entries[index] ?? '';
+            // HSCAN may return the same field twice across pages.
+            if (!(field in raw)) {
+              fieldCount += 1;
+            }
+            raw[field] = entries[index + 1] ?? '';
+          }
+          cursor = nextCursor;
+        } while (cursor !== '0' && fieldCount < REDIS_COLLECTION_PAGE_SIZE);
         const { value, truncated } = truncateHash(raw);
-        return { type, value, truncated };
+        return {
+          type,
+          value,
+          truncated: truncated || total > REDIS_COLLECTION_PAGE_SIZE,
+          elementCount: total
+        };
       }
       case 'list': {
-        const raw = await client.lrange(key, 0, -1);
+        const total = await client.llen(key);
+        const raw = await client.lrange(key, 0, REDIS_COLLECTION_PAGE_SIZE - 1);
         const { value, truncated } = truncateStringArray(raw);
-        return { type, value, truncated };
+        return {
+          type,
+          value,
+          truncated: truncated || total > REDIS_COLLECTION_PAGE_SIZE,
+          elementCount: total
+        };
       }
       case 'set': {
-        const raw = await client.smembers(key);
-        const { value, truncated } = truncateStringArray(raw);
-        return { type, value, truncated };
+        const total = await client.scard(key);
+        const members: string[] = [];
+        let cursor = '0';
+        do {
+          const [nextCursor, page] = await client.sscan(key, cursor, 'COUNT', REDIS_COLLECTION_PAGE_SIZE);
+          members.push(...page);
+          cursor = nextCursor;
+        } while (cursor !== '0' && members.length < REDIS_COLLECTION_PAGE_SIZE);
+        // SSCAN may return duplicates across pages.
+        const { value, truncated } = truncateStringArray(Array.from(new Set(members)));
+        return {
+          type,
+          value,
+          truncated: truncated || total > REDIS_COLLECTION_PAGE_SIZE,
+          elementCount: total
+        };
       }
       case 'zset': {
-        const raw = await client.zrange(key, 0, -1, 'WITHSCORES');
+        const total = await client.zcard(key);
+        const raw = await client.zrange(key, 0, REDIS_COLLECTION_PAGE_SIZE - 1, 'WITHSCORES');
         const { value, truncated } = truncateZset(raw);
-        return { type, value, truncated };
+        return {
+          type,
+          value,
+          truncated: truncated || total > REDIS_COLLECTION_PAGE_SIZE,
+          elementCount: total
+        };
       }
       case 'stream': {
-        const raw = await client.xrange(key, '-', '+', 'COUNT', 100);
+        const total = await client.xlen(key);
+        const raw = await client.xrange(key, '-', '+', 'COUNT', REDIS_STREAM_PAGE_SIZE);
         const { value, truncated } = truncateStream(raw);
-        return { type, value, truncated };
+        return {
+          type,
+          value,
+          truncated: truncated || total > value.length,
+          elementCount: total
+        };
       }
       default:
         throw new Error(`Unsupported Redis type: ${type}`);
@@ -406,6 +483,8 @@ export class RedisClient {
       return '';
     }
 
+    assertCliCommandAllowed(tokens);
+
     const command = tokens[0];
     const args = tokens.slice(1);
 
@@ -435,6 +514,7 @@ export class RedisClient {
       username: config.username || undefined,
       db: Number(dbIndex),
       connectTimeout: timeoutMs,
+      commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
       maxRetriesPerRequest: 0,
       lazyConnect: true,
       ...(config.ssl ? { tls: {} } : {})
@@ -499,7 +579,36 @@ export function parseCommandTokens(line: string): string[] {
   return tokens;
 }
 
+function assertCliCommandAllowed(tokens: string[]): void {
+  const command = (tokens[0] ?? '').toUpperCase();
+  if (REDIS_BLOCKED_CLI_COMMANDS.has(command)) {
+    if (command === 'KEYS') {
+      throw new Error(
+        'KEYS is blocked in the Redis console: it scans the whole keyspace and can block the server. Use SCAN instead (e.g. SCAN 0 MATCH <pattern> COUNT 500).'
+      );
+    }
+    throw new Error(
+      `${command} is blocked in the Redis console because it can block the server or destroy data. Run it from redis-cli after explicit confirmation if you really need it.`
+    );
+  }
+
+  const subCommand = (tokens[1] ?? '').toUpperCase();
+  if (command === 'CONFIG' && subCommand === 'RESETSTAT') {
+    throw new Error(
+      'CONFIG RESETSTAT is blocked in the Redis console because it irreversibly clears server statistics. Run it from redis-cli after explicit confirmation if you really need it.'
+    );
+  }
+}
+
 export function formatRedisCliOutput(res: unknown, indent = 0): string {
+  const output = formatRedisCliValue(res, indent);
+  if (output.length > REDIS_CLI_OUTPUT_MAX_CHARS) {
+    return `${output.slice(0, REDIS_CLI_OUTPUT_MAX_CHARS)}\n... (output truncated: exceeded ${REDIS_CLI_OUTPUT_MAX_CHARS} characters)`;
+  }
+  return output;
+}
+
+function formatRedisCliValue(res: unknown, indent = 0): string {
   if (res === null || res === undefined) {
     return '(nil)';
   }
@@ -531,7 +640,7 @@ export function formatRedisCliOutput(res: unknown, indent = 0): string {
     const lines: string[] = [];
     const prefixPad = ' '.repeat(indent);
     res.forEach((item, index) => {
-      const itemFormatted = formatRedisCliOutput(item, indent + 3);
+      const itemFormatted = formatRedisCliValue(item, indent + 3);
       lines.push(`${prefixPad}${index + 1}) ${itemFormatted}`);
     });
     return lines.join('\n');
@@ -546,7 +655,7 @@ export function formatRedisCliOutput(res: unknown, indent = 0): string {
     let count = 1;
     for (const [k, v] of entries) {
       lines.push(`${count++}) "${k}"`);
-      lines.push(`${count++}) ${formatRedisCliOutput(v, indent + 3)}`);
+      lines.push(`${count++}) ${formatRedisCliValue(v, indent + 3)}`);
     }
     return lines.join('\n');
   }
@@ -577,9 +686,10 @@ function truncateHash(raw: Record<string, string>): {
   value: Record<string, string>;
   truncated: boolean;
 } {
-  let truncated = false;
+  const entries = Object.entries(raw);
+  let truncated = entries.length > REDIS_COLLECTION_PAGE_SIZE;
   const value: Record<string, string> = {};
-  for (const [field, fieldValue] of Object.entries(raw)) {
+  for (const [field, fieldValue] of entries.slice(0, REDIS_COLLECTION_PAGE_SIZE)) {
     const next = truncateString(fieldValue);
     value[field] = next.value;
     truncated ||= next.truncated;
@@ -588,8 +698,8 @@ function truncateHash(raw: Record<string, string>): {
 }
 
 function truncateStringArray(raw: Array<string | Buffer>): { value: string[]; truncated: boolean } {
-  let truncated = false;
-  const value = raw.map((item) => {
+  let truncated = raw.length > REDIS_COLLECTION_PAGE_SIZE;
+  const value = raw.slice(0, REDIS_COLLECTION_PAGE_SIZE).map((item) => {
     const next = normalizeRedisString(item);
     truncated ||= next.truncated;
     return next.display === 'base64' ? `[binary ${next.byteLength} bytes]` : next.value;
@@ -598,9 +708,10 @@ function truncateStringArray(raw: Array<string | Buffer>): { value: string[]; tr
 }
 
 function truncateZset(raw: string[]): { value: Array<{ member: string; score: number }>; truncated: boolean } {
-  let truncated = false;
+  const maxRawLength = REDIS_COLLECTION_PAGE_SIZE * 2;
+  let truncated = raw.length > maxRawLength;
   const value: Array<{ member: string; score: number }> = [];
-  for (let index = 0; index < raw.length; index += 2) {
+  for (let index = 0; index < Math.min(raw.length, maxRawLength); index += 2) {
     const memberResult = truncateString(raw[index] ?? '');
     truncated ||= memberResult.truncated;
     value.push({

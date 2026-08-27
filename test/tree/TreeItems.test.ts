@@ -4,6 +4,7 @@ import type { ConnectionConfig } from '../../src/config/schema';
 import {
   ConnectionTreeItem,
   DatabaseTreeItem,
+  ErrorTreeItem,
   RedisDatabaseTreeItem,
   RedisKeysFolder,
   RedisKeyTreeItem,
@@ -63,6 +64,16 @@ describe('TreeItems and Context Menus', () => {
     item.clearError();
     expect(item.description).toBeUndefined();
     expect(item.tooltip).toBeUndefined();
+  });
+
+  it('creates ErrorTreeItem as a non-collapsible placeholder without a command', () => {
+    const item = new ErrorTreeItem('conn-pg-1', 'connection refused');
+    expect(item.label).toBe('connection refused');
+    expect(item.tooltip).toBe('connection refused');
+    expect(item.contextValue).toBe('errorItem');
+    expect(item.id).toBe('error:conn-pg-1');
+    expect(item.collapsibleState).toBe(vscode.TreeItemCollapsibleState.None);
+    expect(item.command).toBeUndefined();
   });
 
   it('creates DatabaseTreeItem with correct id, icon and contextValue', () => {

@@ -187,7 +187,7 @@
     }
   },
   "scripts": {
-    "build": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs && npm run copy:hub",
     "build:base": "node esbuild.config.mjs --variant=base",
     "copy:hub": "node scripts/copy-hub.mjs",
     "build:mcp": "node esbuild.config.mjs --variant=mcp && npm run copy:hub",

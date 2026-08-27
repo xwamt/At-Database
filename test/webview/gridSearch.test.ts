@@ -19,6 +19,11 @@ describe('findGridMatches', () => {
     expect(findGridMatches(rows, 'ali')).toEqual([{ kind: 'cell', row: 0, col: 1 }]);
   });
 
+  it('matches cells case-insensitively with uppercase queries', () => {
+    expect(findGridMatches(rows, 'ALI')).toEqual([{ kind: 'cell', row: 0, col: 1 }]);
+    expect(findGridMatches(rows, 'BOB')).toEqual([{ kind: 'cell', row: 1, col: 1 }]);
+  });
+
   it('matches column headers when query matches column name', () => {
     expect(findGridMatches(rows, 'name')).toEqual([{ kind: 'column', row: -1, col: 1 }]);
   });

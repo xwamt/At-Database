@@ -1,6 +1,6 @@
-import Redis from 'ioredis';
-import { Client } from 'pg';
-import mysql, { type Connection } from 'mysql2/promise';
+import type Redis from 'ioredis';
+import type { Pool as PgPool } from 'pg';
+import type { Pool as MysqlPool } from 'mysql2/promise';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionConfig } from '../config/schema';
 import type { DbConnectOptions } from './DbClient';
@@ -15,17 +15,19 @@ import { createNoopLogger, type Logger } from '../diagnostics/logger';
 import { resolveSslOptions } from './sslOptions';
 
 interface PooledSql {
-  pg?: Client;
-  mysql?: Connection;
+  pg?: PgPool;
+  mysql?: MysqlPool;
   redis?: Redis;
   dispose(): Promise<void>;
 }
 
 export class ConnectionService {
   private readonly pool = new Map<string, PooledSql>();
+  /** In-flight pool creations keyed like `pool`, so concurrent first connections dedupe. */
+  private readonly pendingPool = new Map<string, Promise<PooledSql>>();
   private readonly disconnected = new Set<string>();
   private readonly reconnecting = new Set<string>();
-  private readonly schemaCache = new SchemaCache();
+  private schemaCache = new SchemaCache();
 
   constructor(
     private readonly manager: ConnectionManager,
@@ -45,6 +47,10 @@ export class ConnectionService {
     await this.disposePoolForConnection(connectionId);
     this.tunnelManager.dispose(connectionId);
     this.disconnected.delete(connectionId);
+  }
+
+  clearSchemaCache(): void {
+    this.schemaCache = new SchemaCache();
   }
 
   getCachedSchema<T>(key: string, loader: () => Promise<T>): Promise<T> {
@@ -130,62 +136,81 @@ export class ConnectionService {
     return fn(driverOptions);
   }
 
-  async getPgClient(resolved: ResolvedConnectOptions, database?: string): Promise<Client> {
+  async getPgClient(resolved: ResolvedConnectOptions, database?: string): Promise<PgPool> {
     const db = database ?? resolved.config.database;
     const key = this.poolKey(resolved.config.id, db);
-    const existing = this.pool.get(key);
-    if (existing?.pg) {
-      return existing.pg;
+    const pooled = await this.getOrCreatePooled(key, async () => {
+      const { Pool } = await import('pg');
+      const pool = new Pool({
+        host: resolved.resolvedHost,
+        port: resolved.resolvedPort,
+        database: db,
+        user: resolved.config.username,
+        password: resolved.password ?? '',
+        ssl: resolveSslOptions(resolved.config),
+        connectionTimeoutMillis: resolved.timeoutMs ?? 30_000,
+        max: 4,
+        idleTimeoutMillis: 60_000,
+        allowExitOnIdle: true,
+        statement_timeout: 30_000
+      });
+      pool.on('error', (error) => {
+        this.logger.warn(`PostgreSQL pool error for ${key}`, error);
+        this.evictPooled(key, (entry) => entry.pg === pool);
+      });
+      // Health check: surface auth/connectivity errors on first use, like the
+      // previous eager `client.connect()` did.
+      await pool.query('SELECT 1');
+      return {
+        pg: pool,
+        dispose: async () => {
+          await pool.end();
+        }
+      };
+    });
+    if (!pooled.pg) {
+      throw new Error(`Pooled entry for ${key} is not a PostgreSQL pool`);
     }
-
-    const client = new Client({
-      host: resolved.resolvedHost,
-      port: resolved.resolvedPort,
-      database: db,
-      user: resolved.config.username,
-      password: resolved.password ?? '',
-      ssl: resolveSslOptions(resolved.config),
-      connectionTimeoutMillis: resolved.timeoutMs ?? 30_000
-    });
-    await client.connect();
-
-    this.pool.set(key, {
-      pg: client,
-      dispose: async () => {
-        await client.end();
-      }
-    });
-    return client;
+    return pooled.pg;
   }
 
   async getMysqlConnection(
     resolved: ResolvedConnectOptions,
     database?: string
-  ): Promise<Connection> {
+  ): Promise<MysqlPool> {
     const db = database ?? resolved.config.database;
     const key = this.poolKey(resolved.config.id, db);
-    const existing = this.pool.get(key);
-    if (existing?.mysql) {
-      return existing.mysql;
+    const pooled = await this.getOrCreatePooled(key, async () => {
+      const mysql = await import('mysql2/promise');
+      const pool = mysql.createPool({
+        host: resolved.resolvedHost,
+        port: resolved.resolvedPort,
+        database: db,
+        user: resolved.config.username,
+        password: resolved.password ?? '',
+        ssl: resolveSslOptions(resolved.config),
+        connectTimeout: resolved.timeoutMs ?? 30_000,
+        connectionLimit: 4,
+        enableKeepAlive: true,
+        idleTimeout: 60_000
+      });
+      // The promise wrapper does not forward 'error'; listen on the core pool.
+      pool.pool.on('error', (error: unknown) => {
+        this.logger.warn(`MySQL pool error for ${key}`, error);
+        this.evictPooled(key, (entry) => entry.mysql === pool);
+      });
+      await pool.query('SELECT 1');
+      return {
+        mysql: pool,
+        dispose: async () => {
+          await pool.end();
+        }
+      };
+    });
+    if (!pooled.mysql) {
+      throw new Error(`Pooled entry for ${key} is not a MySQL pool`);
     }
-
-    const connection = await mysql.createConnection({
-      host: resolved.resolvedHost,
-      port: resolved.resolvedPort,
-      database: db,
-      user: resolved.config.username,
-      password: resolved.password ?? '',
-      ssl: resolveSslOptions(resolved.config),
-      connectTimeout: resolved.timeoutMs ?? 30_000
-    });
-
-    this.pool.set(key, {
-      mysql: connection,
-      dispose: async () => {
-        await connection.end();
-      }
-    });
-    return connection;
+    return pooled.mysql;
   }
 
   private async attachPooledClient(
@@ -215,22 +240,64 @@ export class ConnectionService {
   async getRedisClient(resolved: ResolvedConnectOptions, database?: string): Promise<Redis> {
     const dbIndex = database ?? resolved.config.database ?? '0';
     const key = this.poolKey(resolved.config.id, dbIndex);
+    const pooled = await this.getOrCreatePooled(key, async () => {
+      const configWithDb = { ...resolved.config, database: dbIndex };
+      const client = createRedis({ ...resolved, config: configWithDb });
+      await client.connect();
+      return {
+        redis: client,
+        dispose: async () => {
+          client.disconnect();
+        }
+      };
+    });
+    if (!pooled.redis) {
+      throw new Error(`Pooled entry for ${key} is not a Redis client`);
+    }
+    return pooled.redis;
+  }
+
+  /**
+   * Returns the cached entry for `key`, or joins an in-flight creation, or runs
+   * `create` once. Prevents concurrent first connections from leaking clients.
+   */
+  private getOrCreatePooled(
+    key: string,
+    create: () => Promise<PooledSql>
+  ): Promise<PooledSql> {
     const existing = this.pool.get(key);
-    if (existing?.redis) {
-      return existing.redis;
+    if (existing) {
+      return Promise.resolve(existing);
+    }
+    const inFlight = this.pendingPool.get(key);
+    if (inFlight) {
+      return inFlight;
     }
 
-    const configWithDb = { ...resolved.config, database: dbIndex };
-    const client = createRedis({ ...resolved, config: configWithDb });
-    await client.connect();
-
-    this.pool.set(key, {
-      redis: client,
-      dispose: async () => {
-        client.disconnect();
+    const creation = (async () => {
+      const created = await create();
+      this.pool.set(key, created);
+      return created;
+    })();
+    this.pendingPool.set(key, creation);
+    const cleanup = () => {
+      if (this.pendingPool.get(key) === creation) {
+        this.pendingPool.delete(key);
       }
+    };
+    creation.then(cleanup, cleanup);
+    return creation;
+  }
+
+  private evictPooled(key: string, matches: (entry: PooledSql) => boolean): void {
+    const entry = this.pool.get(key);
+    if (!entry || !matches(entry)) {
+      return;
+    }
+    this.pool.delete(key);
+    void entry.dispose().catch((error) => {
+      this.logger.warn(`Failed to close pooled client ${key} after error`, error);
     });
-    return client;
   }
 
   private poolKey(connectionId: string, database?: string): string {

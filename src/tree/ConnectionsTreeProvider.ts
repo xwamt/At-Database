@@ -7,6 +7,7 @@ import { buildRedisKeyTree, type RedisKeyTreeNode } from '../db/redisKeyTree';
 import {
   ConnectionTreeItem,
   DatabaseTreeItem,
+  ErrorTreeItem,
   RedisDatabaseTreeItem,
   RedisKeyTreeItem,
   RedisNamespaceFolderTreeItem,
@@ -51,7 +52,9 @@ function convertNodeToTreeItem(
 }
 
 export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
-  private readonly _onDidChangeTreeData = new vscode.EventEmitter<void>();
+  private readonly _onDidChangeTreeData = new vscode.EventEmitter<
+    vscode.TreeItem | undefined | null | void
+  >();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   constructor(
@@ -60,8 +63,12 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
     private readonly extensionUri: vscode.Uri
   ) {}
 
-  refresh(): void {
-    this._onDidChangeTreeData.fire();
+  refresh(element?: vscode.TreeItem): void {
+    if (element) {
+      this._onDidChangeTreeData.fire(element);
+    } else {
+      this._onDidChangeTreeData.fire(undefined);
+    }
   }
 
   getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
@@ -96,10 +103,13 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
             (db) => new RedisDatabaseTreeItem(connectionId, db.index, db.keysCount)
           );
         } catch (err) {
+          // Never fire onDidChangeTreeData here: a refresh would re-run
+          // getChildren, fail again and loop forever. Surface the failure as
+          // a leaf child instead; the negative cache in SchemaCache keeps
+          // retries from opening a new TCP/SSH connection on every render.
           const message = err instanceof Error ? err.message : String(err);
           element.setError(message);
-          this._onDidChangeTreeData.fire();
-          return [];
+          return [new ErrorTreeItem(element.connection.id, message)];
         }
       }
 
@@ -118,8 +128,7 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         element.setError(message);
-        this._onDidChangeTreeData.fire();
-        return [];
+        return [new ErrorTreeItem(element.connection.id, message)];
       }
     }
 
@@ -129,17 +138,7 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       }
 
       try {
-        const dbStr = String(element.databaseIndex);
-        const keys = await this.connectionService.getCachedSchema(
-          `${element.connectionId}:redis:${dbStr}:keys`,
-          () =>
-            this.connectionService.withRedis(
-              element.connectionId,
-              (options) => redisClient.scanAllKeys(options, '*'),
-              { database: dbStr }
-            )
-        );
-        const tree = buildRedisKeyTree(keys);
+        const tree = await this.getRedisKeyTree(element.connectionId, element.databaseIndex);
         return tree.map((node) =>
           convertNodeToTreeItem(element.connectionId, element.databaseIndex, node)
         );
@@ -152,17 +151,7 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
 
     if (element instanceof RedisNamespaceFolderTreeItem) {
       try {
-        const dbStr = String(element.databaseIndex);
-        const keys = await this.connectionService.getCachedSchema(
-          `${element.connectionId}:redis:${dbStr}:keys`,
-          () =>
-            this.connectionService.withRedis(
-              element.connectionId,
-              (options) => redisClient.scanAllKeys(options, '*'),
-              { database: dbStr }
-            )
-        );
-        const tree = buildRedisKeyTree(keys);
+        const tree = await this.getRedisKeyTree(element.connectionId, element.databaseIndex);
         const targetNode = findNodeByPath(tree, element.fullPath);
         if (!targetNode) {
           return [];
@@ -198,5 +187,25 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       );
     }
     return [];
+  }
+
+  /**
+   * Caches the fully built key tree (not just the raw key list) so expanding
+   * a namespace folder reuses the structure instead of rebuilding it from
+   * thousands of keys on every getChildren call.
+   */
+  private getRedisKeyTree(connectionId: string, databaseIndex: number): Promise<RedisKeyTreeNode[]> {
+    const dbStr = String(databaseIndex);
+    return this.connectionService.getCachedSchema(
+      `${connectionId}:redis:${dbStr}:keytree`,
+      async () => {
+        const keys = await this.connectionService.withRedis(
+          connectionId,
+          (options) => redisClient.scanAllKeys(options, '*'),
+          { database: dbStr }
+        );
+        return buildRedisKeyTree(keys);
+      }
+    );
   }
 }

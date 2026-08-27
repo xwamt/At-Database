@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { markRaw, ref, shallowRef } from 'vue';
 
 export interface QueryWorkspaceResult {
   columns: Array<{ name: string; dataType: string }>;
@@ -36,7 +36,8 @@ export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
   const sql = ref('SELECT 1');
   const history = ref<string[]>([]);
   const running = ref(false);
-  const result = ref<QueryWorkspaceResult | null>(null);
+  // Result sets can be large; keep them out of deep reactivity and swap by reference.
+  const result = shallowRef<QueryWorkspaceResult | null>(null);
   const errorMessage = ref('');
   const statusText = ref('Ready');
   const schemaContext = ref<SchemaContext>({
@@ -68,10 +69,12 @@ export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
     if (history.value.at(-1) === normalized) {
       return;
     }
-    history.value.push(normalized);
-    if (history.value.length > MAX_HISTORY_ITEMS) {
-      history.value.splice(0, history.value.length - MAX_HISTORY_ITEMS);
+    // Replace the array so watchers can track history by reference.
+    const next = [...history.value, normalized];
+    if (next.length > MAX_HISTORY_ITEMS) {
+      next.splice(0, next.length - MAX_HISTORY_ITEMS);
     }
+    history.value = next;
   }
 
   function setSchemaContext(nextContext: SchemaContext): void {
@@ -93,7 +96,7 @@ export const useQueryWorkspaceStore = defineStore('queryWorkspace', () => {
     }
 
     running.value = false;
-    result.value = payload.result;
+    result.value = markRaw(payload.result);
     errorMessage.value = '';
     statusText.value =
       payload.result.totalCount !== undefined

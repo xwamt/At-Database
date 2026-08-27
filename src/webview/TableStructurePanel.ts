@@ -14,6 +14,8 @@ interface TableStructureMessage {
   panelId?: unknown;
 }
 
+const activeStructurePanels = new Map<string, vscode.WebviewPanel>();
+
 export class TableStructurePanel {
   static open(
     context: vscode.ExtensionContext,
@@ -30,18 +32,29 @@ export class TableStructurePanel {
       return;
     }
 
+    const panelKey = `${connection.id}:${database}:${table}`;
+    const existing = activeStructurePanels.get(panelKey);
+    if (existing) {
+      existing.reveal(vscode.ViewColumn.Active);
+      return;
+    }
+
     const panelId = randomUUID();
+    // The structure view is cheap to refetch: the webview re-sends
+    // `getTableStructure` on every mount, so the context does not need to be
+    // kept alive while the tab is hidden.
     const panel = vscode.window.createWebviewPanel(
       'dbTableStructure',
       t('Structure: {table}', { table }),
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
-        retainContextWhenHidden: true,
+        retainContextWhenHidden: false,
         localResourceRoots: [context.extensionUri]
       }
     );
 
+    activeStructurePanels.set(panelKey, panel);
     registerPanel(panel);
     const themeClass = themeBodyClass();
 
@@ -89,6 +102,12 @@ export class TableStructurePanel {
           panelId,
           error: error instanceof Error ? error.message : String(error)
         });
+      }
+    });
+
+    panel.onDidDispose(() => {
+      if (activeStructurePanels.get(panelKey) === panel) {
+        activeStructurePanels.delete(panelKey);
       }
     });
   }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, X } from '@lucide/vue';
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { t } from '../../i18n';
 
 const props = defineProps<{
@@ -16,7 +16,20 @@ const emit = defineEmits<{
   close: [];
 }>();
 
+const FIND_INPUT_DEBOUNCE_MS = 160;
+
 const inputRef = ref<HTMLInputElement | null>(null);
+const draft = ref(props.modelValue);
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(
+  () => props.modelValue,
+  (value) => {
+    if (value !== draft.value) {
+      draft.value = value;
+    }
+  }
+);
 
 const matchLabel = computed(() => {
   if (props.matchCount === 0) {
@@ -27,18 +40,39 @@ const matchLabel = computed(() => {
 
 const canNavigate = computed(() => props.matchCount > 0);
 
+function cancelPendingEmit() {
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+}
+
+function flushQuery() {
+  cancelPendingEmit();
+  if (draft.value !== props.modelValue) {
+    emit('update:modelValue', draft.value);
+  }
+}
+
 function onInput(event: Event) {
-  emit('update:modelValue', (event.target as HTMLInputElement).value);
+  draft.value = (event.target as HTMLInputElement).value;
+  cancelPendingEmit();
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    emit('update:modelValue', draft.value);
+  }, FIND_INPUT_DEBOUNCE_MS);
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault();
+    cancelPendingEmit();
     emit('close');
     return;
   }
   if (event.key === 'Enter') {
     event.preventDefault();
+    flushQuery();
     if (event.shiftKey) {
       emit('prev');
     } else {
@@ -50,6 +84,10 @@ function onKeydown(event: KeyboardEvent) {
 onMounted(() => {
   void nextTick(() => inputRef.value?.focus());
 });
+
+onBeforeUnmount(() => {
+  cancelPendingEmit();
+});
 </script>
 
 <template>
@@ -58,7 +96,7 @@ onMounted(() => {
       ref="inputRef"
       class="dbx-find-input"
       type="text"
-      :value="modelValue"
+      :value="draft"
       :placeholder="t('gridFind.placeholder')"
       spellcheck="false"
       @input="onInput"

@@ -249,6 +249,87 @@ describe('SshTunnel', () => {
     expect(onDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('applies a default readyTimeout when connecting', async () => {
+    let mockClient!: EventEmitter & {
+      connect: ReturnType<typeof vi.fn>;
+      forwardOut: typeof forwardOutMock;
+      end: ReturnType<typeof vi.fn>;
+    };
+    ClientMock.mockImplementation(() => {
+      mockClient = new EventEmitter() as typeof mockClient;
+      mockClient.connect = vi.fn(() => {
+        queueMicrotask(() => mockClient.emit('ready'));
+      });
+      mockClient.forwardOut = forwardOutMock;
+      mockClient.end = vi.fn();
+      return mockClient;
+    });
+
+    const tunnel = new SshTunnel();
+    await tunnel.connect(tunnelConfig(), tunnelDeps());
+
+    expect(mockClient.connect).toHaveBeenCalledWith(
+      expect.objectContaining({ readyTimeout: 10_000 })
+    );
+    tunnel.dispose();
+  });
+
+  it('keeps a caller-provided readyTimeout', async () => {
+    let mockClient!: EventEmitter & {
+      connect: ReturnType<typeof vi.fn>;
+      forwardOut: typeof forwardOutMock;
+      end: ReturnType<typeof vi.fn>;
+    };
+    ClientMock.mockImplementation(() => {
+      mockClient = new EventEmitter() as typeof mockClient;
+      mockClient.connect = vi.fn(() => {
+        queueMicrotask(() => mockClient.emit('ready'));
+      });
+      mockClient.forwardOut = forwardOutMock;
+      mockClient.end = vi.fn();
+      return mockClient;
+    });
+
+    const tunnel = new SshTunnel();
+    await tunnel.connect(tunnelConfig(), {
+      ...createDeps(),
+      buildConnectConfig: vi.fn().mockResolvedValue({
+        host: 'jump.example.com',
+        port: 22,
+        username: 'sshuser',
+        password: 'ssh-pass',
+        readyTimeout: 5000
+      })
+    });
+
+    expect(mockClient.connect).toHaveBeenCalledWith(
+      expect.objectContaining({ readyTimeout: 5000 })
+    );
+    tunnel.dispose();
+  });
+
+  it('uses a provided createClient factory instead of loading ssh2', async () => {
+    const factoryClient = new EventEmitter() as EventEmitter & {
+      connect: ReturnType<typeof vi.fn>;
+      forwardOut: typeof forwardOutMock;
+      end: ReturnType<typeof vi.fn>;
+    };
+    factoryClient.connect = vi.fn(() => {
+      queueMicrotask(() => factoryClient.emit('ready'));
+    });
+    factoryClient.forwardOut = forwardOutMock;
+    factoryClient.end = vi.fn();
+    const createClient = vi.fn(() => factoryClient as never);
+
+    const tunnel = new SshTunnel();
+    await tunnel.connect(tunnelConfig(), { ...tunnelDeps(), createClient });
+
+    expect(createClient).toHaveBeenCalledTimes(1);
+    expect(ClientMock).not.toHaveBeenCalled();
+    expect(factoryClient.connect).toHaveBeenCalledTimes(1);
+    tunnel.dispose();
+  });
+
   it('reuses the open tunnel instead of dialing ssh again', async () => {
     mockReadyClient();
     const tunnel = new SshTunnel();

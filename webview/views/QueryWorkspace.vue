@@ -4,7 +4,7 @@ import { defaultKeymap } from '@codemirror/commands';
 import { sql as sqlLanguage } from '@codemirror/lang-sql';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DbxDataGrid from '../components/dbx/DbxDataGrid.vue';
 import { useQueryWorkspaceStore, type SchemaContext } from '../stores/queryWorkspace';
 import { formatSqlText } from '../utils/sqlFormat';
@@ -41,13 +41,32 @@ let unsubscribeSchema: (() => void) | null = null;
 let unsubscribeConfirm: (() => void) | null = null;
 let unsubscribeCellUpdated: (() => void) | null = null;
 let unsubscribeCellError: (() => void) | null = null;
-const gridResetToken = ref(0);
+const gridRef = ref<InstanceType<typeof DbxDataGrid> | null>(null);
 const editableTable = ref(inferTableName(props.initialSql));
 const pendingCellEdits = new Map<string, { rowIndex: number; column: string; value: unknown }>();
 const primaryKeyColumn = computed(() => {
   const columns = store.result?.columns ?? [];
   return columns.some((column) => column.name === 'id') ? 'id' : '';
 });
+
+const historyNewestFirst = computed(() => [...store.history].reverse());
+
+// Monotonic request id; responses carrying a stale requestId are dropped.
+// Responses without a requestId are accepted for backwards compatibility.
+let queryRequestSeq = 0;
+let activeQueryRequestId = 0;
+
+function nextQueryRequestId(): number {
+  activeQueryRequestId = ++queryRequestSeq;
+  return activeQueryRequestId;
+}
+
+function isStaleQueryResponse(requestId: unknown): boolean {
+  if (requestId === undefined || requestId === null) {
+    return false;
+  }
+  return String(requestId) !== String(activeQueryRequestId);
+}
 
 function buildSchemaCompletions(context: SchemaContext): Completion[] {
   const completions: Completion[] = [];
@@ -97,10 +116,11 @@ function runQuery(): void {
   store.setSql(sqlText);
   store.startRun();
   editableTable.value = inferTableName(sqlText);
-  gridResetToken.value += 1;
+  gridRef.value?.resetView();
   props.vscode.postMessage({
     type: 'executeQuery',
     panelId: store.panelId,
+    requestId: nextQueryRequestId(),
     sql: sqlText
   });
 }
@@ -114,6 +134,7 @@ function handleFetchPage(payload: {
   props.vscode.postMessage({
     type: 'fetchPage',
     panelId: store.panelId,
+    requestId: nextQueryRequestId(),
     ...payload
   });
 }
@@ -224,8 +245,8 @@ onMounted(() => {
   });
 
   unsubscribeResult = props.bridge.on('queryResult', (payload) => {
-    const message = payload as { panelId?: string; result?: unknown };
-    if (!message.panelId || !message.result) {
+    const message = payload as { panelId?: string; requestId?: unknown; result?: unknown };
+    if (!message.panelId || !message.result || isStaleQueryResponse(message.requestId)) {
       return;
     }
     store.applyQueryResult({
@@ -236,8 +257,8 @@ onMounted(() => {
   });
 
   unsubscribePageResult = props.bridge.on('pageResult', (payload) => {
-    const message = payload as { panelId?: string; result?: unknown };
-    if (!message.panelId || !message.result) {
+    const message = payload as { panelId?: string; requestId?: unknown; result?: unknown };
+    if (!message.panelId || !message.result || isStaleQueryResponse(message.requestId)) {
       return;
     }
     store.applyQueryResult({
@@ -247,8 +268,8 @@ onMounted(() => {
   });
 
   unsubscribeError = props.bridge.on('queryError', (payload) => {
-    const message = payload as { panelId?: string; message?: string };
-    if (!message.panelId) {
+    const message = payload as { panelId?: string; requestId?: unknown; message?: string };
+    if (!message.panelId || isStaleQueryResponse(message.requestId)) {
       return;
     }
     store.applyQueryError({
@@ -309,10 +330,10 @@ onMounted(() => {
     const row = rows[pending.rowIndex];
     if (row) {
       rows[pending.rowIndex] = { ...row, [pending.column]: pending.value };
-      store.result = {
+      store.result = markRaw({
         ...store.result,
         rows
-      };
+      });
     }
     store.statusText = t('queryWorkspace.updatedRows', { count: message.affectedRows ?? 0 });
   });
@@ -335,13 +356,27 @@ onMounted(() => {
   });
 });
 
+const PERSIST_STATE_DEBOUNCE_MS = 500;
+let persistStateTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPersistedState(): void {
+  persistStateTimer = null;
+  props.bridge.setState({ sql: store.sql, history: [...store.history] });
+}
+
+// history is replaced by reference in the store, so no per-run array copy is
+// needed here; persisting is debounced so typing does not spam setState.
 watch(
-  () => [store.sql, [...store.history]] as const,
-  ([sql, history]) => {
-    props.bridge.setState({ sql, history });
+  () => [store.sql, store.history] as const,
+  () => {
+    if (persistStateTimer !== null) {
+      clearTimeout(persistStateTimer);
+    }
+    persistStateTimer = setTimeout(flushPersistedState, PERSIST_STATE_DEBOUNCE_MS);
   }
 );
 
+// setSchemaContext replaces the whole object, so a reference watch suffices.
 watch(
   () => store.schemaContext,
   () => {
@@ -351,11 +386,14 @@ watch(
     editorView.dispatch({
       effects: completionCompartment.reconfigure(createCompletionExtension())
     });
-  },
-  { deep: true }
+  }
 );
 
 onBeforeUnmount(() => {
+  if (persistStateTimer !== null) {
+    clearTimeout(persistStateTimer);
+    flushPersistedState();
+  }
   unsubscribeResult?.();
   unsubscribePageResult?.();
   unsubscribeError?.();
@@ -384,7 +422,7 @@ function inferTableName(sql: string): string {
       </button>
       <select v-model="selectedHistory" class="history-select" @change="applyHistorySelection">
         <option value="">{{ t('queryWorkspace.sqlHistory') }}</option>
-        <option v-for="entry in [...store.history].reverse()" :key="entry" :value="entry">
+        <option v-for="entry in historyNewestFirst" :key="entry" :value="entry">
           {{ entry }}
         </option>
       </select>
@@ -398,7 +436,7 @@ function inferTableName(sql: string): string {
 
     <section class="workspace-grid">
       <DbxDataGrid
-        :key="gridResetToken"
+        ref="gridRef"
         :result="store.result"
         :loading="store.running"
         :error-message="store.errorMessage"

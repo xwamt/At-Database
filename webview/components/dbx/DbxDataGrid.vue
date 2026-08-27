@@ -12,10 +12,12 @@ import {
   Save,
   X
 } from '@lucide/vue';
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
   CANVAS_DATA_GRID_ROW_HEIGHT,
+  canvasSearchMatchKey,
   drawCanvasDataGrid,
+  invalidateCanvasRenderStateCache,
   type CanvasDataGridRow,
   type CanvasSearchMatch
 } from '../../lib/dbx/canvasDataGridRenderer';
@@ -161,10 +163,12 @@ let hScrollDragState: { thumbOffsetPx: number } | null = null;
 const selection = ref<GridSelectionState>(clearSelection());
 const findOpen = ref(false);
 const findQuery = ref('');
-const findMatches = ref<GridSearchMatch[]>([]);
+const findMatches = shallowRef<GridSearchMatch[]>([]);
 const findIndex = ref(0);
 
-const editableRows = ref<EditableGridRow[]>([]);
+// Row data can be large; every mutation helper in gridEditState returns a new
+// array, so shallow reference tracking is sufficient.
+const editableRows = shallowRef<EditableGridRow[]>([]);
 const editingCell = ref<{
   visibleRow: number;
   sourceRow: number;
@@ -256,7 +260,28 @@ const canvasSurfaceWidth = computed(() =>
   resolveCanvasSurfaceWidth(totalWidth.value, canvasViewportWidth.value)
 );
 
+const QUICK_FILTER_DEBOUNCE_MS = 160;
+
+// The input binds to quickFilterInput; the applied filter (quickFilterText)
+// follows after a short debounce so large row sets are not re-filtered per keystroke.
+const quickFilterInput = ref('');
 const quickFilterText = ref('');
+let quickFilterTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(quickFilterInput, (next) => {
+  if (quickFilterTimer !== null) {
+    clearTimeout(quickFilterTimer);
+    quickFilterTimer = null;
+  }
+  if (!next) {
+    quickFilterText.value = '';
+    return;
+  }
+  quickFilterTimer = setTimeout(() => {
+    quickFilterTimer = null;
+    quickFilterText.value = next;
+  }, QUICK_FILTER_DEBOUNCE_MS);
+});
 
 const visibleRowEntries = computed(() => {
   let base = editableRows.value.map((row, sourceIndex) => ({ row, sourceIndex }));
@@ -295,13 +320,19 @@ const currentSearchMatch = computed<CanvasSearchMatch | null>(() => {
   };
 });
 
+const searchMatchColumnCount = computed(() => props.result?.columns.length ?? 0);
+
 const searchMatchKeys = computed(() => {
-  const keys = new Set<string>();
+  const keys = new Set<number>();
+  const colCount = searchMatchColumnCount.value;
+  if (colCount === 0) {
+    return keys;
+  }
   for (const match of findMatches.value) {
     if (match.kind !== 'cell') {
       continue;
     }
-    keys.add(`cell:${offset.value + match.row + 1}:${match.col}`);
+    keys.add(canvasSearchMatchKey(offset.value + match.row + 1, match.col, colCount));
   }
   return keys;
 });
@@ -373,23 +404,33 @@ function rawCellValue(row: Record<string, unknown>, column: string): CellValue {
   return JSON.stringify(value);
 }
 
-function toRowData(row: EditableGridRow): CanvasDataGridRow {
-  return {
-    ...row,
-    displayIndex: 0
-  };
-}
+// drawCanvasDataGrid consumes each row synchronously before requesting the
+// next one, so a single mutable view object avoids allocating (and spreading)
+// one object per visible row on every frame.
+const reusableRowView: CanvasDataGridRow = {
+  id: 0,
+  displayIndex: 0,
+  data: [],
+  isNew: false,
+  isDeleted: false,
+  isDirtyCol: [],
+  status: 'clean'
+};
 
 function rowAt(index: number): CanvasDataGridRow | undefined {
   const entry = visibleRowEntries.value[index];
   if (!entry) {
     return undefined;
   }
-  return {
-    ...toRowData(entry.row),
-    id: entry.sourceIndex,
-    displayIndex: offset.value + index + 1
-  };
+  const row = entry.row;
+  reusableRowView.id = entry.sourceIndex;
+  reusableRowView.displayIndex = offset.value + index + 1;
+  reusableRowView.data = row.data;
+  reusableRowView.isNew = row.isNew;
+  reusableRowView.isDeleted = row.isDeleted;
+  reusableRowView.isDirtyCol = row.isDirtyCol;
+  reusableRowView.status = row.status;
+  return reusableRowView;
 }
 
 function selectedSourceRows(): Set<number> {
@@ -406,6 +447,31 @@ function selectedSourceRows(): Set<number> {
   return set;
 }
 
+// Theme lookups hit getComputedStyle; cache until the theme actually changes.
+let cachedIsDark: boolean | null = null;
+
+function resolveIsDark(): boolean {
+  cachedIsDark ??= isVsCodeDarkTheme();
+  return cachedIsDark;
+}
+
+// All repaint requests are coalesced into a single rAF per frame.
+let paintScheduled = false;
+let paintFrameHandle = 0;
+
+function schedulePaint(): void {
+  if (paintScheduled) return;
+  paintScheduled = true;
+  paintFrameHandle = requestAnimationFrame(() => {
+    paintScheduled = false;
+    paintCanvas();
+  });
+}
+
+const SCROLL_IDLE_REPAINT_MS = 120;
+let isScrolling = false;
+let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
 function paintCanvas(): void {
   const canvas = canvasRef.value;
   const scroller = scrollerRef.value;
@@ -416,7 +482,7 @@ function paintCanvas(): void {
   const height = canvasViewportHeight.value;
   if (width <= 0 || height <= 0) return;
 
-  const isDark = isVsCodeDarkTheme();
+  const isDark = resolveIsDark();
   const selectedRows = selectedSourceRows();
   const selectedCellDisplayRow =
     selection.value.mode === 'cell' ? offset.value + selection.value.row + 1 : -1;
@@ -435,11 +501,12 @@ function paintCanvas(): void {
     visibleColumnIndexes: displayedColumns.value.map((d) => d.originalIndex),
     rowNumberWidth: ROW_NUM_WIDTH,
     hoverCell: null,
-    isScrolling: false,
+    isScrolling,
     editingCell: editingCell.value
       ? { rowId: editingCell.value.sourceRow, col: editingCell.value.col }
       : null,
     searchMatchKeys: searchMatchKeys.value,
+    searchMatchColumnCount: searchMatchColumnCount.value,
     currentSearchMatch: currentSearchMatch.value,
     formatCell: (value) => displayCellValue(value as CellValue),
     isRowActive: (displayRow) => currentSearchMatch.value?.displayRow === displayRow,
@@ -459,7 +526,7 @@ function setScrollLeft(nextLeft: number): void {
   const clamped = Math.max(0, Math.min(horizontalScrollbar.value.maxScrollLeft, nextLeft));
   scroller.scrollLeft = clamped;
   scrollLeft.value = clamped;
-  paintCanvas();
+  schedulePaint();
 }
 
 function updateViewportSize(): void {
@@ -468,14 +535,24 @@ function updateViewportSize(): void {
   canvasViewportWidth.value = scroller.clientWidth;
   canvasViewportHeight.value = scroller.clientHeight;
   scrollLeft.value = scroller.scrollLeft;
-  requestAnimationFrame(paintCanvas);
+  schedulePaint();
 }
 
 function onScrollerScroll(): void {
   const scroller = scrollerRef.value;
   if (!scroller) return;
   scrollLeft.value = scroller.scrollLeft;
-  paintCanvas();
+  isScrolling = true;
+  if (scrollIdleTimer !== null) {
+    clearTimeout(scrollIdleTimer);
+  }
+  scrollIdleTimer = setTimeout(() => {
+    scrollIdleTimer = null;
+    isScrolling = false;
+    // One final detailed frame (search highlights, hover) once scrolling settles.
+    schedulePaint();
+  }, SCROLL_IDLE_REPAINT_MS);
+  schedulePaint();
 }
 
 function onCanvasWheel(event: WheelEvent): void {
@@ -665,7 +742,8 @@ function performHitTest(event: MouseEvent) {
     visibleRowEntries.value.length,
     columnWidths.value,
     ROW_NUM_WIDTH,
-    CANVAS_DATA_GRID_ROW_HEIGHT
+    CANVAS_DATA_GRID_ROW_HEIGHT,
+    columnOffsets.value
   );
 }
 
@@ -694,7 +772,7 @@ function onCanvasClick(event: MouseEvent): void {
     );
   }
   hideContextMenu();
-  paintCanvas();
+  schedulePaint();
 }
 
 function canCellBeEdited(visibleRow: number, originalCol: number): boolean {
@@ -725,7 +803,7 @@ function onCanvasDoubleClick(event: MouseEvent): void {
     col: hit.col,
     value: current === null || current === undefined ? '' : String(current)
   };
-  paintCanvas();
+  schedulePaint();
 }
 
 function hideContextMenu(): void {
@@ -855,7 +933,7 @@ function submitEdit(): void {
   if (canStagedEdit.value) {
     editableRows.value = applyCellEdit(editableRows.value, sourceRow, originalCol, value);
     editingCell.value = null;
-    paintCanvas();
+    schedulePaint();
     return;
   }
 
@@ -870,12 +948,12 @@ function submitEdit(): void {
     });
   }
   editingCell.value = null;
-  paintCanvas();
+  schedulePaint();
 }
 
 function cancelEdit(): void {
   editingCell.value = null;
-  paintCanvas();
+  schedulePaint();
 }
 
 function onGridKeydown(event: KeyboardEvent): void {
@@ -893,7 +971,7 @@ function onGridKeydown(event: KeyboardEvent): void {
         editableRows.value = markRowDeleted(editableRows.value, sourceIndex);
       }
     }
-    paintCanvas();
+    schedulePaint();
     return;
   }
 
@@ -919,7 +997,7 @@ function onGridKeydown(event: KeyboardEvent): void {
       colCount: props.result?.columns.length ?? 0
     }
   );
-  paintCanvas();
+  schedulePaint();
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
@@ -944,7 +1022,7 @@ function onAddRow(): void {
     return;
   }
   editableRows.value = addBlankRow(editableRows.value, props.result?.columns.length ?? 0);
-  paintCanvas();
+  schedulePaint();
 }
 
 function onRollback(): void {
@@ -953,7 +1031,7 @@ function onRollback(): void {
   }
   editableRows.value = rollbackEdits(editableRows.value);
   clearTransientState();
-  paintCanvas();
+  schedulePaint();
 }
 
 function onCommit(): void {
@@ -969,6 +1047,8 @@ function onCommit(): void {
   });
 }
 
+// Results are swapped by reference (stores use shallowRef/markRaw), so a
+// plain reference watch is enough — no deep traversal of potentially huge row sets.
 watch(
   () => props.result,
   (newResult) => {
@@ -977,43 +1057,64 @@ watch(
     }
     clearTransientState();
     syncEditableRowsFromResult(newResult);
-    requestAnimationFrame(() => {
-      updateViewportSize();
-      paintCanvas();
-    });
+    requestAnimationFrame(() => updateViewportSize());
   },
-  { immediate: true, deep: true }
+  { immediate: true }
 );
 
-watch(
-  () => [findQuery.value, visibleRowEntries.value, props.result?.columns],
-  () => {
-    syncFindMatches();
-    paintCanvas();
-  },
-  { deep: true }
-);
+watch([findQuery, visibleRowEntries, () => props.result?.columns], () => {
+  syncFindMatches();
+  schedulePaint();
+});
 
-watch(
-  () => [editableRows.value, selection.value, currentSearchMatch.value, totalWidth.value],
-  () => {
-    requestAnimationFrame(paintCanvas);
-  },
-  { deep: true }
-);
+watch([editableRows, selection, currentSearchMatch, totalWidth], () => {
+  schedulePaint();
+});
 
 watch(
   () => props.loading,
-  () => requestAnimationFrame(paintCanvas)
+  () => schedulePaint()
 );
+
+/**
+ * Resets pagination, sorting, filters, selection and scroll position. Hosts
+ * call this when a brand-new query result replaces the grid content (this
+ * used to be achieved by force-remounting the component via `:key`).
+ */
+function resetView(): void {
+  offset.value = 0;
+  sortColumn.value = '';
+  sortDir.value = '';
+  filterColumn.value = '';
+  filterValue.value = '';
+  rowStatusFilter.value = 'all';
+  if (quickFilterTimer !== null) {
+    clearTimeout(quickFilterTimer);
+    quickFilterTimer = null;
+  }
+  quickFilterInput.value = '';
+  quickFilterText.value = '';
+  clearTransientState();
+  const scroller = scrollerRef.value;
+  if (scroller) {
+    scroller.scrollTop = 0;
+    scroller.scrollLeft = 0;
+  }
+  scrollLeft.value = 0;
+  schedulePaint();
+}
+
+defineExpose({ resetView });
 
 let stopThemeListener: (() => void) | null = null;
 
 onMounted(() => {
-  applyThemeBodyClass(isVsCodeDarkTheme() ? 'vscode-dark' : 'vscode-light');
+  applyThemeBodyClass(resolveIsDark() ? 'vscode-dark' : 'vscode-light');
   stopThemeListener = listenThemeChanges(() => {
-    applyThemeBodyClass(isVsCodeDarkTheme() ? 'vscode-dark' : 'vscode-light');
-    requestAnimationFrame(paintCanvas);
+    cachedIsDark = null;
+    invalidateCanvasRenderStateCache();
+    applyThemeBodyClass(resolveIsDark() ? 'vscode-dark' : 'vscode-light');
+    schedulePaint();
   });
   updateViewportSize();
   const scroller = scrollerRef.value;
@@ -1036,6 +1137,18 @@ onUnmounted(() => {
   stopThemeListener?.();
   stopThemeListener = null;
   stopHScrollDrag();
+  if (scrollIdleTimer !== null) {
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = null;
+  }
+  if (quickFilterTimer !== null) {
+    clearTimeout(quickFilterTimer);
+    quickFilterTimer = null;
+  }
+  if (paintScheduled) {
+    cancelAnimationFrame(paintFrameHandle);
+    paintScheduled = false;
+  }
   resizeObserver?.disconnect();
   resizeObserver = null;
   window.removeEventListener('resize', updateViewportSize);
@@ -1130,12 +1243,12 @@ onUnmounted(() => {
         <div class="dbx-quick-filter">
           <Filter :size="12" class="dbx-filter-icon" />
           <input
-            v-model="quickFilterText"
+            v-model="quickFilterInput"
             class="dbx-inline-input"
             spellcheck="false"
             :placeholder="t('dbxGrid.filterPlaceholder')"
           />
-          <button v-if="quickFilterText" type="button" class="dbx-icon-btn" :title="t('dbxGrid.clearFilter')" @click.stop="quickFilterText = ''">
+          <button v-if="quickFilterInput" type="button" class="dbx-icon-btn" :title="t('dbxGrid.clearFilter')" @click.stop="quickFilterInput = ''">
             <X :size="12" />
           </button>
           <span v-if="quickFilterText && visibleRowEntries.length !== editableRows.length" class="dbx-filter-count">

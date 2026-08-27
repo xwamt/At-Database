@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionConfig } from '../../src/config/schema';
 
-const { PgClientMock, pgConnectMock, pgEndMock } = vi.hoisted(() => ({
-  PgClientMock: vi.fn(),
-  pgConnectMock: vi.fn(),
-  pgEndMock: vi.fn()
+const { PgPoolMock, pgQueryMock, pgEndMock, pgOnMock } = vi.hoisted(() => ({
+  PgPoolMock: vi.fn(),
+  pgQueryMock: vi.fn(),
+  pgEndMock: vi.fn(),
+  pgOnMock: vi.fn()
 }));
 
-vi.mock('pg', () => ({ Client: PgClientMock }));
-vi.mock('mysql2/promise', () => ({ default: { createConnection: vi.fn() } }));
+vi.mock('pg', () => ({ Pool: PgPoolMock, Client: vi.fn() }));
+vi.mock('mysql2/promise', () => {
+  const createPool = vi.fn();
+  const createConnection = vi.fn();
+  return { default: { createPool, createConnection }, createPool, createConnection };
+});
 vi.mock('ioredis', () => ({ default: vi.fn() }));
 vi.mock('../../src/db/RedisClient', () => ({ createRedis: vi.fn() }));
 
@@ -60,25 +65,58 @@ function createService() {
 
 describe('ConnectionService', () => {
   beforeEach(() => {
-    PgClientMock.mockReset();
-    pgConnectMock.mockReset();
+    PgPoolMock.mockReset();
+    pgQueryMock.mockReset();
     pgEndMock.mockReset();
-    pgConnectMock.mockResolvedValue(undefined);
+    pgOnMock.mockReset();
+    pgQueryMock.mockResolvedValue({ rows: [] });
     pgEndMock.mockResolvedValue(undefined);
-    PgClientMock.mockImplementation(() => ({ connect: pgConnectMock, end: pgEndMock }));
+    PgPoolMock.mockImplementation(() => ({ query: pgQueryMock, end: pgEndMock, on: pgOnMock }));
   });
 
-  it('reuses one pooled client across calls for the same database', async () => {
+  it('reuses one pool across calls for the same database', async () => {
     const { service } = createService();
 
     const first = await service.withSql('c1', async (options) => options.pgClient);
     const second = await service.withSql('c1', async (options) => options.pgClient);
 
     expect(second).toBe(first);
-    expect(PgClientMock).toHaveBeenCalledTimes(1);
+    expect(PgPoolMock).toHaveBeenCalledTimes(1);
   });
 
-  it('closes the pooled client and the ssh tunnel on invalidate', async () => {
+  it('configures the pool with limits and runs a health check', async () => {
+    const { service } = createService();
+
+    await service.withSql('c1', async () => undefined);
+
+    expect(PgPoolMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        max: 4,
+        idleTimeoutMillis: 60_000,
+        allowExitOnIdle: true,
+        connectionTimeoutMillis: 30_000,
+        statement_timeout: 30_000
+      })
+    );
+    expect(pgQueryMock).toHaveBeenCalledWith('SELECT 1');
+  });
+
+  it('creates the pool only once for concurrent withSql calls', async () => {
+    const { service } = createService();
+    pgQueryMock.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ rows: [] }), 10))
+    );
+
+    const [first, second] = await Promise.all([
+      service.withSql('c1', async (options) => options.pgClient),
+      service.withSql('c1', async (options) => options.pgClient)
+    ]);
+
+    expect(first).toBe(second);
+    expect(PgPoolMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the pool and the ssh tunnel on invalidate', async () => {
     const { service, tunnelManager } = createService();
     await service.withSql('c1', async () => undefined);
 
@@ -88,21 +126,51 @@ describe('ConnectionService', () => {
     expect(tunnelManager.dispose).toHaveBeenCalledWith('c1');
   });
 
-  it('builds a fresh client after invalidate', async () => {
+  it('builds a fresh pool after invalidate', async () => {
     const { service } = createService();
     await service.withSql('c1', async () => undefined);
     await service.invalidateConnection('c1');
     await service.withSql('c1', async () => undefined);
 
-    expect(PgClientMock).toHaveBeenCalledTimes(2);
+    expect(PgPoolMock).toHaveBeenCalledTimes(2);
   });
 
-  it('still disposes the tunnel when closing a pooled client throws', async () => {
+  it('still disposes the tunnel when closing a pool throws', async () => {
     const { service, tunnelManager } = createService();
     await service.withSql('c1', async () => undefined);
     pgEndMock.mockRejectedValueOnce(new Error('socket hang up'));
 
     await expect(service.invalidateConnection('c1')).resolves.toBeUndefined();
     expect(tunnelManager.dispose).toHaveBeenCalledWith('c1');
+  });
+
+  it('evicts and closes the pool when it emits an error', async () => {
+    const { service } = createService();
+    await service.withSql('c1', async () => undefined);
+
+    const errorHandler = pgOnMock.mock.calls.find(([event]) => event === 'error')?.[1] as
+      | ((error: Error) => void)
+      | undefined;
+    expect(errorHandler).toBeTypeOf('function');
+    errorHandler?.(new Error('idle client error'));
+
+    expect(pgEndMock).toHaveBeenCalledTimes(1);
+
+    await service.withSql('c1', async () => undefined);
+    expect(PgPoolMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('clearSchemaCache forces cached schema loaders to run again', async () => {
+    const { service } = createService();
+    const loader = vi.fn().mockResolvedValue(['app']);
+
+    await service.getCachedSchema('c1:databases', loader);
+    await service.getCachedSchema('c1:databases', loader);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    service.clearSchemaCache();
+
+    await service.getCachedSchema('c1:databases', loader);
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 });

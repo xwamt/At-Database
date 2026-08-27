@@ -1,4 +1,4 @@
-import { Client } from 'pg';
+import type { Client, Pool, QueryResult as PgQueryResult } from 'pg';
 import type { DbClient, DbConnectOptions, SqlStatement } from './DbClient';
 import {
   extractPgPrimaryKeyFromIndexRows,
@@ -12,9 +12,24 @@ import { resolveSslOptions } from './sslOptions';
 
 export type PgConnectOptions = DbConnectOptions;
 
+/** Hard cap on rows returned to the webview even when the SQL carries a larger LIMIT. */
+const MAX_RESULT_ROWS = 5000;
+
+/** Minimal query surface shared by `pg.Client`, `pg.Pool`, and `pg.PoolClient`. */
+interface PgQueryable {
+  query(sql: string, values?: unknown[]): Promise<PgQueryResult>;
+}
+
 interface PgSession {
-  client: Client;
-  owned: boolean;
+  client: PgQueryable;
+  /** Set when the shared handle is a pool; transactions must pin one connection. */
+  pool?: Pool;
+  /** Set when this session created a dedicated client that must be closed on release. */
+  ownedClient?: Client;
+}
+
+function isPgPool(candidate: Client | Pool): candidate is Pool {
+  return typeof (candidate as Pool).totalCount === 'number';
 }
 
 export class PgClient implements DbClient {
@@ -32,23 +47,21 @@ export class PgClient implements DbClient {
     sql: string,
     params: unknown[] = []
   ): Promise<QueryResult> {
-    const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
     const session = await this.connect(options);
     try {
-      const totalCount = await this.tryGetTotalCount(session.client, normalizedSql, params);
       const result = await session.client.query(safeSql, params);
       const columns = (result.fields ?? []).map((f) => ({
         name: f.name,
         dataType: String(f.dataTypeID)
       }));
-      const rows = (result.rows ?? []) as Record<string, unknown>[];
+      const allRows = (result.rows ?? []) as Record<string, unknown>[];
+      const rows = allRows.length > MAX_RESULT_ROWS ? allRows.slice(0, MAX_RESULT_ROWS) : allRows;
       return {
         columns,
         rows,
         rowCount: rows.length,
-        truncated: rows.length >= 1000,
-        totalCount
+        truncated: allRows.length > MAX_RESULT_ROWS || rows.length >= 1000
       };
     } finally {
       await this.release(session);
@@ -97,6 +110,16 @@ export class PgClient implements DbClient {
   ): Promise<void> {
     const session = await this.connect(options);
     try {
+      if (session.pool) {
+        // Pin one connection so BEGIN/COMMIT run on the same session.
+        const pinned = await session.pool.connect();
+        try {
+          await runSqlTransaction((sql, params) => pinned.query(sql, params ?? []), statements);
+        } finally {
+          pinned.release();
+        }
+        return;
+      }
       await runSqlTransaction(
         (sql, params) => session.client.query(sql, params ?? []),
         statements
@@ -251,10 +274,13 @@ export class PgClient implements DbClient {
 
   private async connect(options: PgConnectOptions): Promise<PgSession> {
     if (options.pgClient && options.pooledDatabase === options.config.database) {
-      return { client: options.pgClient, owned: false };
+      return isPgPool(options.pgClient)
+        ? { client: options.pgClient, pool: options.pgClient }
+        : { client: options.pgClient };
     }
 
     const { config, password, timeoutMs = 30_000 } = options;
+    const { Client } = await import('pg');
     const client = new Client({
       host: config.host,
       port: config.port,
@@ -265,49 +291,12 @@ export class PgClient implements DbClient {
       connectionTimeoutMillis: timeoutMs
     });
     await client.connect();
-    return { client, owned: true };
+    return { client, ownedClient: client };
   }
 
   private async release(session: PgSession): Promise<void> {
-    if (session.owned) {
-      await session.client.end();
+    if (session.ownedClient) {
+      await session.ownedClient.end();
     }
   }
-
-  private async tryGetTotalCount(
-    client: Client,
-    sql: string,
-    params: unknown[]
-  ): Promise<number | undefined> {
-    if (!sql || /\bLIMIT\s+\d+/i.test(sql) || /\bOFFSET\s+\d+/i.test(sql)) {
-      return undefined;
-    }
-
-    try {
-      const countResult = await client.query(
-        `SELECT COUNT(*)::bigint AS total_count FROM (${sql}) AS atdb_count`,
-        params
-      );
-      return parseTotalCount(countResult.rows?.[0]?.total_count);
-    } catch {
-      return undefined;
-    }
-  }
-}
-
-function stripTrailingSemicolon(sql: string): string {
-  return sql.trim().replace(/;+\s*$/g, '');
-}
-
-function parseTotalCount(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.trunc(value);
-  }
-  if (typeof value === 'bigint') {
-    return Number(value);
-  }
-  if (typeof value === 'string' && /^\d+$/.test(value)) {
-    return Number(value);
-  }
-  return undefined;
 }

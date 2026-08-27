@@ -39,11 +39,11 @@ import { ensureAtSeriesConfigForCurrentIde, uninstallAtSeriesConfigForCurrentIde
 import { t } from './i18n/t';
 import type { HostKeyPrompts } from './ssh/sshConnect';
 
-const redisClient = new RedisClient();
-
 let connectionService: ConnectionService | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
+  // Created inside activate so simply loading the module stays cheap.
+  const redisClient = new RedisClient();
   const connectionManager = new ConnectionManager(context.globalState, context.secrets);
   const hostKeyStore = new HostKeyStore(context.globalState);
   const sshTunnelManager = new SshTunnelManager();
@@ -336,20 +336,22 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showErrorMessage(t('Connection not found.'));
         return;
       }
+      // Ask for the destination first so a cancelled dialog costs no queries.
+      const saveUri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(`${item.table}.csv`),
+        filters: { 'CSV Files': ['csv'] }
+      });
+      if (!saveUri) {
+        return;
+      }
       const csv = await exportService.exportTableToCsv(
         connection.id,
         connection.driver as 'postgresql' | 'mysql',
         item.database,
         item.table
       );
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(`${item.table}.csv`),
-        filters: { 'CSV Files': ['csv'] }
-      });
-      if (saveUri) {
-        await vscode.workspace.fs.writeFile(saveUri, Buffer.from(csv, 'utf8'));
-        void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
-      }
+      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(csv, 'utf8'));
+      void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
     }),
     vscode.commands.registerCommand('dbManager.exportSqlDump', async (item?: TableTreeItem) => {
       if (!item) {
@@ -361,20 +363,22 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showErrorMessage(t('Connection not found.'));
         return;
       }
+      // Ask for the destination first so a cancelled dialog costs no queries.
+      const saveUri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(`${item.table}_dump.sql`),
+        filters: { 'SQL Files': ['sql'] }
+      });
+      if (!saveUri) {
+        return;
+      }
       const sqlDump = await exportService.exportTableToSqlDump(
         connection.id,
         connection.driver as 'postgresql' | 'mysql',
         item.database,
         item.table
       );
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(`${item.table}_dump.sql`),
-        filters: { 'SQL Files': ['sql'] }
-      });
-      if (saveUri) {
-        await vscode.workspace.fs.writeFile(saveUri, Buffer.from(sqlDump, 'utf8'));
-        void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
-      }
+      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(sqlDump, 'utf8'));
+      void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
     }),
     vscode.commands.registerCommand('dbManager.importCsv', async (item?: TableTreeItem) => {
       if (!item) {
@@ -479,6 +483,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
     vscode.commands.registerCommand('dbManager.refresh', () => {
+      // clearSchemaCache may not exist on every ConnectionService build; call it optionally.
+      (sqlService as { clearSchemaCache?: () => void }).clearSchemaCache?.();
       treeProvider.refresh();
     })
   );
@@ -497,22 +503,27 @@ export function activate(context: vscode.ExtensionContext): void {
       pluginVersion: String(context.extension?.packageJSON?.version ?? '0.0.0')
     });
 
-    void bridgeServer.start().catch((err) => {
-      logger.error(`Failed to start MCP Bridge: ${err instanceof Error ? err.message : String(err)}`);
-    });
+    // Defer MCP startup so it does not compete with the first tree expansion
+    // and other activation-time I/O.
+    const mcpDelay = setTimeout(() => {
+      void bridgeServer.start().catch((err) => {
+        logger.error(`Failed to start MCP Bridge: ${err instanceof Error ? err.message : String(err)}`);
+      });
 
-    void syncPackagedHub(context).catch((err) => {
-      logger.error(`Failed to sync Hub bundle: ${err instanceof Error ? err.message : String(err)}`);
-    });
+      void syncPackagedHub(context).catch((err) => {
+        logger.error(`Failed to sync Hub bundle: ${err instanceof Error ? err.message : String(err)}`);
+      });
 
-    void ensureAtSeriesConfigForCurrentIde({
-      appName: vscode.env.appName,
-      appRoot: vscode.env.appRoot,
-      uriScheme: vscode.env.uriScheme
-    }).catch(() => {});
+      void ensureAtSeriesConfigForCurrentIde({
+        appName: vscode.env.appName,
+        appRoot: vscode.env.appRoot,
+        uriScheme: vscode.env.uriScheme
+      }).catch(() => {});
+    }, 3000);
 
     context.subscriptions.push({
       dispose: () => {
+        clearTimeout(mcpDelay);
         void bridgeServer.stop();
       }
     });

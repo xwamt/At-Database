@@ -35,7 +35,9 @@ export class SchemaDiffPanel {
       vscode.ViewColumn.One,
       {
         enableScripts: true,
-        retainContextWhenHidden: true,
+        // Diff results are cheap to re-fetch: let VS Code discard the webview
+        // context when hidden and re-run the diff when it becomes visible again.
+        retainContextWhenHidden: false,
         localResourceRoots: [context.extensionUri]
       }
     );
@@ -91,6 +93,16 @@ export class SchemaDiffPanel {
       if (message.type === 'runDiff') {
         await runDiff();
       }
+    });
+
+    // Without retainContextWhenHidden the webview reloads with empty state
+    // when re-shown; re-run the diff on the hidden -> visible transition.
+    let wasVisible = panel.visible;
+    panel.onDidChangeViewState(() => {
+      if (panel.visible && !wasVisible) {
+        void runDiff();
+      }
+      wasVisible = panel.visible;
     });
 
     void runDiff();

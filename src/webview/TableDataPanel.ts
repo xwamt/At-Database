@@ -6,7 +6,7 @@ import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient
 import { buildGridCommitStatements, type PendingGridChange } from '../db/buildGridCommitStatements';
 import { enrichQueryResult } from '../db/enrichResult';
 import { parseTotalCount, rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
-import { buildSelectAllFromTable } from '../db/sqlIdentifiers';
+import { buildSelectAllFromTable, quoteIdentifier } from '../db/sqlIdentifiers';
 import { resolveTableSchema } from '../db/driverTableContext';
 import { isBinaryDataType, resolveTableEditability } from '../db/tableMeta';
 import { withTimeout } from '../db/withTimeout';
@@ -40,6 +40,45 @@ interface TableMetaPayload {
   reason?: string;
 }
 
+const activeDataPanels = new Map<string, { panel: vscode.WebviewPanel; panelId: string }>();
+
+/**
+ * Builds the base SELECT for the data grid. Binary columns are replaced by a
+ * byte-length placeholder expression (aliased back to the original column
+ * name) so BLOB payloads are never transferred to the webview. Exported for
+ * tests.
+ */
+export function buildProjectedSelect(
+  driver: SupportedDriver,
+  table: string,
+  columns: Array<{ name: string; dataType: string }>
+): string {
+  if (columns.length === 0 || !columns.some((column) => isBinaryDataType(column.dataType))) {
+    return buildSelectAllFromTable(driver, table);
+  }
+  const lengthFn = driver === 'mysql' ? 'LENGTH' : 'octet_length';
+  const projection = columns
+    .map((column) => {
+      const quoted = quoteIdentifier(driver, column.name);
+      return isBinaryDataType(column.dataType) ? `${lengthFn}(${quoted}) AS ${quoted}` : quoted;
+    })
+    .join(', ');
+  return `SELECT ${projection} FROM ${quoteIdentifier(driver, table)}`;
+}
+
+/**
+ * Cache key for the COUNT(*) query: only the clauses that can change the
+ * total row count take part (sort/offset/limit never do). Exported for tests.
+ */
+export function buildCountCacheKey(options: RebuildSqlOptions): string {
+  return JSON.stringify({
+    filter: options.filter
+      ? { column: options.filter.column, value: options.filter.value }
+      : null,
+    customWhere: options.customWhere?.trim() || null
+  });
+}
+
 export class TableDataPanel {
   static open(
     context: vscode.ExtensionContext,
@@ -49,11 +88,20 @@ export class TableDataPanel {
     connectionService: ConnectionService,
     getClient: (driver: SupportedDriver) => DbClient
   ): void {
+    const panelKey = `${connection.id}:${database}:${table}`;
+    const existing = activeDataPanels.get(panelKey);
+    if (existing) {
+      existing.panel.reveal(vscode.ViewColumn.Active);
+      existing.panel.webview.postMessage({ type: 'reload', panelId: existing.panelId });
+      return;
+    }
+
     const panelId = randomUUID();
-    const baseSql = buildSelectAllFromTable(connection.driver, table);
+    let baseSql = buildSelectAllFromTable(connection.driver, table);
     const schema = resolveTableSchema(connection.driver, database);
-    const pendingConfirms = new Map<string, { sql: string }>();
+    const pendingConfirms = new Map<string, { sql: string; sourceRequestId?: string }>();
     let columnMeta: Array<{ name: string; dataType: string }> = [];
+    let cachedCount: { key: string; total: number | undefined } | undefined;
     let tableMeta: TableMetaPayload = {
       editable: false,
       primaryKeyColumns: [],
@@ -90,6 +138,8 @@ export class TableDataPanel {
       }
     );
 
+    activeDataPanels.set(panelKey, { panel, panelId });
+
     registerPanel(panel);
     const themeClass = themeBodyClass();
 
@@ -115,13 +165,17 @@ export class TableDataPanel {
 
       if (message.type === 'ready' || message.type === 'reload') {
         try {
-          if (columnMeta.length === 0) {
-            columnMeta = await runSql((options) => client.listColumns(options, database, table));
-          }
-          const structure = await runSql((options) =>
-            client.getTableStructure(options, database, table)
-          );
-          const isView = await runSql((options) => client.isView(options, database, table));
+          const [structure, isView] = await Promise.all([
+            runSql((options) => client.getTableStructure(options, database, table)),
+            runSql((options) => client.isView(options, database, table))
+          ]);
+          // structure.columns carries name + dataType, so a separate
+          // listColumns round-trip is unnecessary.
+          columnMeta = structure.columns.map((column) => ({
+            name: column.name,
+            dataType: column.dataType
+          }));
+          baseSql = buildProjectedSelect(connection.driver, table, columnMeta);
           const editability = resolveTableEditability({ structure, isView });
           tableMeta = {
             editable: editability.editable,
@@ -131,10 +185,11 @@ export class TableDataPanel {
               .map((column) => column.name),
             reason: editability.reason
           };
+          const pageOptions: RebuildSqlOptions = { limit: 50, offset: 0 };
           const page = rebuildSql(
             connection.driver,
             baseSql,
-            { limit: 50, offset: 0 },
+            pageOptions,
             columnMeta.map((column) => column.name)
           );
           const [dataResult, countResult] = await Promise.all([
@@ -146,6 +201,7 @@ export class TableDataPanel {
             countResult?.rows?.[0]?.TOTAL_COUNT ??
             (countResult?.rows?.[0] ? Object.values(countResult.rows[0])[0] : undefined)
           );
+          cachedCount = { key: buildCountCacheKey(pageOptions), total: totalCount };
           const result = enrichQueryResult(
             { ...dataResult, totalCount: totalCount ?? dataResult.totalCount },
             columnMeta
@@ -187,31 +243,46 @@ export class TableDataPanel {
       }
 
       if (message.type === 'fetchPage') {
+        const requestId = parseRequestId(message.requestId);
         try {
+          const pageOptions = parsePaginationOptions(message);
           const page = rebuildSql(
             connection.driver,
             baseSql,
-            parsePaginationOptions(message),
+            pageOptions,
             columnMeta.map((column) => column.name)
           );
-          const [dataResult, countResult] = await Promise.all([
-            runSql((options) => client.executeQuery(options, page.sql, page.params)),
-            runSql((options) => client.executeQuery(options, page.countSql, page.countParams)).catch(() => null)
-          ]);
-          const totalCount = parseTotalCount(
-            countResult?.rows?.[0]?.total_count ??
-            countResult?.rows?.[0]?.TOTAL_COUNT ??
-            (countResult?.rows?.[0] ? Object.values(countResult.rows[0])[0] : undefined)
-          );
+          const countKey = buildCountCacheKey(pageOptions);
+          let totalCount: number | undefined;
+          let dataResult;
+          if (cachedCount && cachedCount.key === countKey && cachedCount.total !== undefined) {
+            // Filters have not changed since the last page: reuse the cached
+            // total and skip the COUNT(*) round-trip.
+            totalCount = cachedCount.total;
+            dataResult = await runSql((options) => client.executeQuery(options, page.sql, page.params));
+          } else {
+            const [pageResult, countResult] = await Promise.all([
+              runSql((options) => client.executeQuery(options, page.sql, page.params)),
+              runSql((options) => client.executeQuery(options, page.countSql, page.countParams)).catch(() => null)
+            ]);
+            dataResult = pageResult;
+            totalCount = parseTotalCount(
+              countResult?.rows?.[0]?.total_count ??
+              countResult?.rows?.[0]?.TOTAL_COUNT ??
+              (countResult?.rows?.[0] ? Object.values(countResult.rows[0])[0] : undefined)
+            );
+            cachedCount = { key: countKey, total: totalCount };
+          }
           const result = enrichQueryResult(
             { ...dataResult, totalCount: totalCount ?? dataResult.totalCount },
             columnMeta
           );
-          panel.webview.postMessage({ type: 'pageResult', panelId, result, tableMeta });
+          panel.webview.postMessage({ type: 'pageResult', panelId, requestId, result, tableMeta });
         } catch (error) {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
+            requestId,
             message: error instanceof Error ? error.message : String(error)
           });
         }
@@ -229,6 +300,7 @@ export class TableDataPanel {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
+            requestId: pending.sourceRequestId,
             message: t('Destructive SQL execution cancelled.')
           });
           return;
@@ -236,9 +308,11 @@ export class TableDataPanel {
 
         try {
           const result = await runSql((options) => client.executeQuery(options, pending.sql));
+          cachedCount = undefined;
           panel.webview.postMessage({
             type: 'customSqlResult',
             panelId,
+            requestId: pending.sourceRequestId,
             result,
             isCustom: true
           });
@@ -246,6 +320,7 @@ export class TableDataPanel {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
+            requestId: pending.sourceRequestId,
             message: error instanceof Error ? error.message : String(error)
           });
         }
@@ -255,11 +330,12 @@ export class TableDataPanel {
       if (message.type === 'executeSql') {
         const sql = String(message.sql ?? '').trim();
         if (!sql) return;
+        const sourceRequestId = parseRequestId(message.requestId);
 
         const safety = analyzeSqlSafety(sql);
         if (safety.dangerous) {
           const requestId = randomUUID();
-          pendingConfirms.set(requestId, { sql });
+          pendingConfirms.set(requestId, { sql, sourceRequestId });
           panel.webview.postMessage({
             type: 'requestConfirm',
             panelId,
@@ -272,9 +348,11 @@ export class TableDataPanel {
 
         try {
           const result = await runSql((options) => client.executeQuery(options, sql));
+          cachedCount = undefined;
           panel.webview.postMessage({
             type: 'customSqlResult',
             panelId,
+            requestId: sourceRequestId,
             result,
             isCustom: true
           });
@@ -282,6 +360,7 @@ export class TableDataPanel {
           panel.webview.postMessage({
             type: 'queryError',
             panelId,
+            requestId: sourceRequestId,
             message: error instanceof Error ? error.message : String(error)
           });
         }
@@ -292,6 +371,7 @@ export class TableDataPanel {
         try {
           if (columnMeta.length === 0) {
             columnMeta = await runSql((options) => client.listColumns(options, database, table));
+            baseSql = buildProjectedSelect(connection.driver, table, columnMeta);
           }
           const statements = buildGridCommitStatements({
             driver: connection.driver,
@@ -300,6 +380,7 @@ export class TableDataPanel {
             allowedColumns: columnMeta.map((column) => column.name)
           });
           await runSql((options) => client.executeTransaction(options, statements));
+          cachedCount = undefined;
           const result = enrichQueryResult(
             await runSql((options) => client.executeQuery(options, `${baseSql} LIMIT 50`)),
             columnMeta
@@ -323,9 +404,16 @@ export class TableDataPanel {
     });
 
     panel.onDidDispose(() => {
+      if (activeDataPanels.get(panelKey)?.panel === panel) {
+        activeDataPanels.delete(panelKey);
+      }
       unregisterQueryPanel(panelId);
     });
   }
+}
+
+function parseRequestId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 function escapeAttr(value: string): string {

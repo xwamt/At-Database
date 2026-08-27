@@ -1,15 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Pool } from 'mysql2/promise';
 import type { ConnectionConfig } from '../../src/config/schema';
 import { MysqlClient } from '../../src/db/MysqlClient';
 
-const { createConnectionMock } = vi.hoisted(() => ({
-  createConnectionMock: vi.fn()
+const { createConnectionMock, createPoolMock } = vi.hoisted(() => ({
+  createConnectionMock: vi.fn(),
+  createPoolMock: vi.fn()
 }));
 
 vi.mock('mysql2/promise', () => ({
   default: {
-    createConnection: createConnectionMock
-  }
+    createConnection: createConnectionMock,
+    createPool: createPoolMock
+  },
+  createConnection: createConnectionMock,
+  createPool: createPoolMock
 }));
 
 function createConfig(): ConnectionConfig {
@@ -29,14 +34,12 @@ function createConfig(): ConnectionConfig {
 describe('MysqlClient', () => {
   beforeEach(() => {
     createConnectionMock.mockReset();
+    createPoolMock.mockReset();
   });
 
-  it('applies query guard limit for SELECT statements', async () => {
+  it('applies query guard limit and driver timeout without an automatic COUNT', async () => {
     const connection = {
-      query: vi
-        .fn()
-        .mockResolvedValueOnce([[{ total_count: 42 }]])
-        .mockResolvedValueOnce([[{ id: 1 }], [{ name: 'id', columnType: 3 }]]),
+      query: vi.fn().mockResolvedValueOnce([[{ id: 1 }], [{ name: 'id', columnType: 3 }]]),
       execute: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
@@ -45,18 +48,54 @@ describe('MysqlClient', () => {
     const client = new MysqlClient();
     const result = await client.executeQuery({ config: createConfig() }, 'SELECT * FROM users');
 
-    expect(connection.query).toHaveBeenNthCalledWith(
-      1,
-      'SELECT COUNT(*) AS total_count FROM (SELECT * FROM users) AS atdb_count',
+    expect(connection.query).toHaveBeenCalledTimes(1);
+    expect(connection.query).toHaveBeenCalledWith(
+      { sql: 'SELECT * FROM (SELECT * FROM users) AS atdb_limited LIMIT 1000', timeout: 30_000 },
       []
     );
-    expect(connection.query).toHaveBeenNthCalledWith(2, 'SELECT * FROM users LIMIT 1000', []);
     expect(result.columns).toEqual([{ name: 'id', dataType: '3' }]);
     expect(result.rows).toEqual([{ id: 1 }]);
     expect(result.rowCount).toBe(1);
-    expect(result.totalCount).toBe(42);
+    expect(result.totalCount).toBeUndefined();
     expect(result.truncated).toBe(false);
     expect(connection.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the caller timeout through to the driver query', async () => {
+    const connection = {
+      query: vi.fn().mockResolvedValueOnce([[], []]),
+      execute: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined)
+    };
+    createConnectionMock.mockResolvedValue(connection);
+
+    const client = new MysqlClient();
+    await client.executeQuery({ config: createConfig(), timeoutMs: 5000 }, 'SELECT 1');
+
+    expect(connection.query).toHaveBeenCalledWith(
+      { sql: 'SELECT * FROM (SELECT 1) AS atdb_limited LIMIT 1000', timeout: 5000 },
+      []
+    );
+  });
+
+  it('caps result rows at 5000 and marks them truncated', async () => {
+    const manyRows = Array.from({ length: 5001 }, (_, i) => ({ id: i }));
+    const connection = {
+      query: vi.fn().mockResolvedValueOnce([manyRows, [{ name: 'id', columnType: 3 }]]),
+      execute: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined)
+    };
+    createConnectionMock.mockResolvedValue(connection);
+
+    const client = new MysqlClient();
+    const result = await client.executeQuery(
+      { config: createConfig() },
+      'SELECT * FROM users LIMIT 50000'
+    );
+
+    expect(result.rows).toHaveLength(5000);
+    expect(result.rowCount).toBe(5000);
+    expect(result.truncated).toBe(true);
   });
 
   it('returns affected row count for executeUpdate', async () => {
@@ -79,6 +118,40 @@ describe('MysqlClient', () => {
       ['new-name', 1]
     );
     expect(affected).toBe(2);
+  });
+
+  it('pins one pool connection for transactions', async () => {
+    const pinned = {
+      query: vi.fn().mockResolvedValue([[], []]),
+      execute: vi.fn().mockResolvedValue([{ affectedRows: 1 }]),
+      release: vi.fn()
+    };
+    const pool = {
+      query: vi.fn(),
+      execute: vi.fn(),
+      getConnection: vi.fn().mockResolvedValue(pinned)
+    };
+
+    const client = new MysqlClient();
+    await client.executeTransaction(
+      {
+        config: createConfig(),
+        mysqlConnection: pool as unknown as Pool,
+        pooledDatabase: 'app'
+      },
+      [{ sql: 'UPDATE users SET name = ? WHERE id = ?', params: ['new-name', 1] }]
+    );
+
+    expect(pool.getConnection).toHaveBeenCalledTimes(1);
+    expect(pinned.query).toHaveBeenNthCalledWith(1, 'BEGIN');
+    expect(pinned.execute).toHaveBeenCalledWith('UPDATE users SET name = ? WHERE id = ?', [
+      'new-name',
+      1
+    ]);
+    expect(pinned.query).toHaveBeenNthCalledWith(2, 'COMMIT');
+    expect(pinned.release).toHaveBeenCalledTimes(1);
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(createConnectionMock).not.toHaveBeenCalled();
   });
 
   it('lists tables when information_schema returns uppercase column names', async () => {
@@ -191,6 +264,32 @@ describe('MysqlClient', () => {
       }
     ]);
     expect(structure.primaryKeyColumns).toEqual(['id']);
+  });
+
+  it('runs the table structure queries in parallel', async () => {
+    let pending = 0;
+    let maxPending = 0;
+    const connection = {
+      query: vi.fn().mockImplementation(() => {
+        pending += 1;
+        maxPending = Math.max(maxPending, pending);
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            pending -= 1;
+            resolve([[], []]);
+          }, 5)
+        );
+      }),
+      execute: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined)
+    };
+    createConnectionMock.mockResolvedValue(connection);
+
+    const client = new MysqlClient();
+    await client.getTableStructure({ config: createConfig() }, 'app', 'orders');
+
+    expect(connection.query).toHaveBeenCalledTimes(5);
+    expect(maxPending).toBe(5);
   });
 
   it('detects views via information_schema', async () => {

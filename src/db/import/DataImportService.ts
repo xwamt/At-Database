@@ -83,6 +83,10 @@ export class DataImportService {
 
   /**
    * Imports CSV content into a target SQL table.
+   *
+   * Each batch is inserted with `executeUpdate` (no result-set/COUNT
+   * round-trip); failing batches are recorded in `errors` while later batches
+   * continue. The insert loop yields the event loop roughly every 5000 rows.
    */
   async importCsv(
     connectionId: string,
@@ -90,7 +94,7 @@ export class DataImportService {
     database: string,
     table: string,
     csvContent: string,
-    batchSize = 100
+    batchSize = 500
   ): Promise<ImportResult> {
     const { headers, rows } = this.parseCsv(csvContent);
     if (headers.length === 0 || rows.length === 0) {
@@ -108,6 +112,7 @@ export class DataImportService {
     };
 
     await this.connectionService.withSql(connectionId, async (connectOptions) => {
+      let rowsSinceYield = 0;
       for (let i = 0; i < rows.length; i += batchSize) {
         const chunk = rows.slice(i, i + batchSize);
         const valueClauses = chunk.map((row) => {
@@ -125,13 +130,19 @@ export class DataImportService {
         const sql = `INSERT INTO ${quotedTable} (${quotedCols}) VALUES\n  ${valueClauses.join(',\n  ')};`;
 
         try {
-          await client.executeQuery(connectOptions, sql);
+          await client.executeUpdate(connectOptions, sql, []);
           result.importedRows += chunk.length;
         } catch (err) {
           result.errors.push({
             row: i + 1,
             error: err instanceof Error ? err.message : String(err)
           });
+        }
+
+        rowsSinceYield += chunk.length;
+        if (rowsSinceYield >= 5000) {
+          rowsSinceYield = 0;
+          await new Promise((r) => setImmediate(r));
         }
       }
     },

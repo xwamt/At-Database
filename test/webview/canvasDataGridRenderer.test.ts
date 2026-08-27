@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  canvasSearchMatchKey,
   drawCanvasDataGrid,
+  invalidateCanvasRenderStateCache,
   type CanvasDataGridRow,
   type DrawCanvasDataGridOptions
 } from '../../webview/lib/dbx/canvasDataGridRenderer';
 
-function createMockCanvas(): { canvas: HTMLCanvasElement; ctx: any; calls: { fillText: any[] } } {
+function createMockCanvas(): {
+  canvas: HTMLCanvasElement;
+  ctx: any;
+  calls: { fillText: any[]; fillRect: any[] };
+} {
   const calls = {
-    fillText: [] as any[]
+    fillText: [] as any[],
+    fillRect: [] as any[]
   };
 
   const ctx = {
@@ -22,7 +29,9 @@ function createMockCanvas(): { canvas: HTMLCanvasElement; ctx: any; calls: { fil
     imageSmoothingEnabled: false,
     setTransform: vi.fn(),
     clearRect: vi.fn(),
-    fillRect: vi.fn(),
+    fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
+      calls.fillRect.push({ x, y, w, h, fillStyle: ctx.fillStyle });
+    }),
     strokeRect: vi.fn(),
     beginPath: vi.fn(),
     moveTo: vi.fn(),
@@ -42,6 +51,50 @@ function createMockCanvas(): { canvas: HTMLCanvasElement; ctx: any; calls: { fil
   vi.spyOn(canvas, 'getContext').mockReturnValue(ctx as any);
 
   return { canvas, ctx, calls };
+}
+
+function createRows(rowCount: number, offset: number): CanvasDataGridRow[] {
+  return Array.from({ length: rowCount }, (_, i) => ({
+    id: i,
+    displayIndex: offset + i + 1,
+    data: [`val_${i}`],
+    isNew: false,
+    isDeleted: false,
+    isDirtyCol: [false],
+    status: 'clean'
+  }));
+}
+
+function createOptions(
+  canvas: HTMLCanvasElement,
+  rows: CanvasDataGridRow[],
+  overrides: Partial<DrawCanvasDataGridOptions> = {}
+): DrawCanvasDataGridOptions {
+  const scroller = { scrollTop: 0, scrollLeft: 0 } as unknown as HTMLElement;
+  return {
+    canvas,
+    scroller,
+    width: 800,
+    height: 600,
+    pixelRatio: 1,
+    isDark: true,
+    rowCount: rows.length,
+    rowAt: (idx) => rows[idx],
+    renderedColumnWidths: [150],
+    visibleColumnIndexes: [0],
+    rowNumberWidth: 48,
+    hoverCell: null,
+    isScrolling: false,
+    editingCell: null,
+    searchMatchKeys: new Set<number>(),
+    currentSearchMatch: null,
+    formatCell: (val) => String(val),
+    isRowActive: () => false,
+    rowCellsUseSelectionVisual: () => false,
+    cellIsSelected: () => false,
+    cellCanHover: () => false,
+    ...overrides
+  };
 }
 
 describe('canvasDataGridRenderer', () => {
@@ -198,5 +251,74 @@ describe('canvasDataGridRenderer', () => {
     expect(rowNumberCalls.length).toBeGreaterThan(0);
     expect(rowNumberCalls[0].text).toBe('201');
     expect(rowNumberCalls[1].text).toBe('202');
+  });
+});
+
+describe('canvasDataGridRenderer search matches', () => {
+  const DARK_SEARCH_FILL = 'rgb(72, 57, 8)';
+
+  it('paints cells referenced by numeric search-match keys', () => {
+    const { canvas, calls } = createMockCanvas();
+    const rows = createRows(3, 0);
+
+    drawCanvasDataGrid(
+      createOptions(canvas, rows, {
+        searchMatchKeys: new Set([canvasSearchMatchKey(2, 0, 1)]),
+        searchMatchColumnCount: 1
+      })
+    );
+
+    const searchFills = calls.fillRect.filter((call) => call.fillStyle === DARK_SEARCH_FILL);
+    expect(searchFills).toHaveLength(1);
+    // Second row (displayIndex 2) starts at y = 26.
+    expect(searchFills[0].y).toBe(26);
+  });
+
+  it('skips search-match painting while scrolling', () => {
+    const { canvas, calls } = createMockCanvas();
+    const rows = createRows(3, 0);
+
+    drawCanvasDataGrid(
+      createOptions(canvas, rows, {
+        searchMatchKeys: new Set([canvasSearchMatchKey(2, 0, 1)]),
+        searchMatchColumnCount: 1,
+        isScrolling: true
+      })
+    );
+
+    expect(calls.fillRect.some((call) => call.fillStyle === DARK_SEARCH_FILL)).toBe(false);
+  });
+});
+
+describe('canvasDataGridRenderer render-state caching', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolves computed styles once per canvas, not per frame', () => {
+    const { canvas } = createMockCanvas();
+    const rows = createRows(2, 0);
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+
+    drawCanvasDataGrid(createOptions(canvas, rows));
+    const callsAfterFirstDraw = styleSpy.mock.calls.length;
+    expect(callsAfterFirstDraw).toBeGreaterThan(0);
+
+    drawCanvasDataGrid(createOptions(canvas, rows));
+    drawCanvasDataGrid(createOptions(canvas, rows));
+    expect(styleSpy.mock.calls.length).toBe(callsAfterFirstDraw);
+  });
+
+  it('re-resolves styles after invalidateCanvasRenderStateCache', () => {
+    const { canvas } = createMockCanvas();
+    const rows = createRows(2, 0);
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+
+    drawCanvasDataGrid(createOptions(canvas, rows));
+    const callsAfterFirstDraw = styleSpy.mock.calls.length;
+
+    invalidateCanvasRenderStateCache();
+    drawCanvasDataGrid(createOptions(canvas, rows));
+    expect(styleSpy.mock.calls.length).toBeGreaterThan(callsAfterFirstDraw);
   });
 });

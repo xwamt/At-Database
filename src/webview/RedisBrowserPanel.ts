@@ -4,7 +4,7 @@ import type { ConnectionConfig } from '../config/schema';
 import type { ConnectionService } from '../db/ConnectionService';
 import type { RedisClient } from '../db/RedisClient';
 import { RedisPubSubManager } from '../db/RedisPubSubManager';
-import type { RedisValueType } from '../db/redisTypes';
+import type { RedisPubSubMessage, RedisValueType } from '../db/redisTypes';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
@@ -33,6 +33,9 @@ interface RedisMessage {
 
 const pubSubManager = new RedisPubSubManager();
 const activePanels = new Map<string, { panel: vscode.WebviewPanel; panelId: string }>();
+
+/** Micro-batch window for forwarding pub/sub messages to the webview. */
+const REDIS_PUBSUB_FLUSH_INTERVAL_MS = 80;
 
 export class RedisBrowserPanel {
   static open(
@@ -107,6 +110,41 @@ export class RedisBrowserPanel {
       panel.webview.postMessage({ type: 'redisError', panelId, message });
     };
 
+    // Pub/sub messages are micro-batched so a busy channel produces at most
+    // one postMessage per flush window instead of one per message.
+    let pubSubBuffer: RedisPubSubMessage[] = [];
+    let pubSubFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const flushPubSubMessages = (): void => {
+      pubSubFlushTimer = undefined;
+      if (pubSubBuffer.length === 0) {
+        return;
+      }
+      const payloads = pubSubBuffer;
+      pubSubBuffer = [];
+      if (payloads.length === 1) {
+        // Keep the legacy single-message event for backward compatibility.
+        panel.webview.postMessage({
+          type: 'redisPubSubMessage',
+          panelId,
+          payload: payloads[0]
+        });
+        return;
+      }
+      panel.webview.postMessage({
+        type: 'redisPubSubBatch',
+        panelId,
+        payloads
+      });
+    };
+
+    const enqueuePubSubMessage = (msg: RedisPubSubMessage): void => {
+      pubSubBuffer.push(msg);
+      if (pubSubFlushTimer === undefined) {
+        pubSubFlushTimer = setTimeout(flushPubSubMessages, REDIS_PUBSUB_FLUSH_INTERVAL_MS);
+      }
+    };
+
     panel.webview.onDidReceiveMessage(async (message: RedisMessage & { database?: unknown }) => {
       if (message.panelId !== undefined && message.panelId !== panelId) {
         return;
@@ -167,7 +205,8 @@ export class RedisBrowserPanel {
             ttl: detail.ttl,
             truncated: detail.truncated,
             display: detail.display,
-            byteLength: detail.byteLength
+            byteLength: detail.byteLength,
+            elementCount: detail.elementCount
           });
           return;
         }
@@ -200,7 +239,8 @@ export class RedisBrowserPanel {
             ttl: detail.ttl,
             truncated: detail.truncated,
             display: detail.display,
-            byteLength: detail.byteLength
+            byteLength: detail.byteLength,
+            elementCount: detail.elementCount
           });
           return;
         }
@@ -231,20 +271,15 @@ export class RedisBrowserPanel {
             ttl: detail.ttl,
             truncated: detail.truncated,
             display: detail.display,
-            byteLength: detail.byteLength
+            byteLength: detail.byteLength,
+            elementCount: detail.elementCount
           });
           return;
         }
 
         if (message.type === 'redisPubSubInit') {
           await connectionService.withRedis(connectionId, async (options) => {
-            await pubSubManager.startSession(panelId, options, (msg) => {
-              panel.webview.postMessage({
-                type: 'redisPubSubMessage',
-                panelId,
-                payload: msg
-              });
-            });
+            await pubSubManager.startSession(panelId, options, enqueuePubSubMessage);
           });
           return;
         }
@@ -326,7 +361,8 @@ export class RedisBrowserPanel {
             ttl: detail.ttl,
             truncated: detail.truncated,
             display: detail.display,
-            byteLength: detail.byteLength
+            byteLength: detail.byteLength,
+            elementCount: detail.elementCount
           });
           return;
         }
@@ -405,6 +441,11 @@ export class RedisBrowserPanel {
     });
 
     panel.onDidDispose(() => {
+      if (pubSubFlushTimer !== undefined) {
+        clearTimeout(pubSubFlushTimer);
+        pubSubFlushTimer = undefined;
+      }
+      pubSubBuffer = [];
       activePanels.delete(panelKey);
       unregisterRedisPanel(panelId);
       void pubSubManager.closeSession(panelId);

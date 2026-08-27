@@ -1,14 +1,24 @@
 import type { DbClient, DbConnectOptions, SqlStatement } from './DbClient';
 import { runSqlTransaction } from './sqlTransaction';
-import mysql, { type Connection, type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
+import type { Connection, Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { ensureSelectLimit } from './queryGuard';
 import { extractMysqlPrimaryKeyColumns } from './primaryKeyColumns';
 import type { QueryResult, TableStructure } from './types';
 import { resolveSslOptions } from './sslOptions';
 
+/** Hard cap on rows returned to the webview even when the SQL carries a larger LIMIT. */
+const MAX_RESULT_ROWS = 5000;
+
 interface MysqlSession {
   connection: Connection;
-  owned: boolean;
+  /** Set when the shared handle is a pool; transactions must pin one connection. */
+  pool?: Pool;
+  /** Set when this session created a dedicated connection that must be closed on release. */
+  ownedConnection?: Connection;
+}
+
+function isMysqlPool(candidate: Connection | Pool): candidate is Pool {
+  return typeof (candidate as Pool).getConnection === 'function';
 }
 
 export class MysqlClient implements DbClient {
@@ -26,13 +36,18 @@ export class MysqlClient implements DbClient {
     sql: string,
     params: unknown[] = []
   ): Promise<QueryResult> {
-    const normalizedSql = stripTrailingSemicolon(sql);
     const safeSql = ensureSelectLimit(sql);
     const session = await this.connect(options);
     try {
-      const totalCount = await this.tryGetTotalCount(session.connection, normalizedSql, params);
-      const [rows, fields] = await session.connection.query(safeSql, params as any[]);
-      const normalizedRows = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+      // Client-side timeout so a runaway server-side query cannot pin the
+      // connection after the caller's withTimeout has already given up.
+      const [rows, fields] = await session.connection.query(
+        { sql: safeSql, timeout: options.timeoutMs ?? 30_000 },
+        params as any[]
+      );
+      const allRows = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+      const normalizedRows =
+        allRows.length > MAX_RESULT_ROWS ? allRows.slice(0, MAX_RESULT_ROWS) : allRows;
       const normalizedFields = Array.isArray(fields)
         ? fields.map((field) => ({
             name: String(field.name),
@@ -43,8 +58,7 @@ export class MysqlClient implements DbClient {
         columns: normalizedFields,
         rows: normalizedRows,
         rowCount: normalizedRows.length,
-        truncated: normalizedRows.length >= 1000,
-        totalCount
+        truncated: allRows.length > MAX_RESULT_ROWS || normalizedRows.length >= 1000
       };
     } finally {
       await this.release(session);
@@ -71,16 +85,30 @@ export class MysqlClient implements DbClient {
   ): Promise<void> {
     const session = await this.connect(options);
     try {
-      await runSqlTransaction(async (sql, params) => {
-        if (params && params.length > 0) {
-          await session.connection.execute(sql, params as any[]);
-        } else {
-          await session.connection.query(sql);
+      if (session.pool) {
+        // Pin one connection so BEGIN/COMMIT run on the same session.
+        const pinned = await session.pool.getConnection();
+        try {
+          await this.runStatements(pinned, statements);
+        } finally {
+          pinned.release();
         }
-      }, statements);
+        return;
+      }
+      await this.runStatements(session.connection, statements);
     } finally {
       await this.release(session);
     }
+  }
+
+  private async runStatements(connection: Connection, statements: SqlStatement[]): Promise<void> {
+    await runSqlTransaction(async (sql, params) => {
+      if (params && params.length > 0) {
+        await connection.execute(sql, params as any[]);
+      } else {
+        await connection.query(sql);
+      }
+    }, statements);
   }
 
   async listDatabases(options: DbConnectOptions): Promise<string[]> {
@@ -187,42 +215,44 @@ export class MysqlClient implements DbClient {
     };
 
     try {
-      const [columnRows] = await safeQuery(
-        `SELECT column_name, data_type, is_nullable, column_default, column_comment
-         FROM information_schema.columns
-         WHERE table_schema = ?
-           AND table_name = ?
-         ORDER BY ordinal_position`,
-        [database, table]
-      );
-      const [indexRows] = await safeQuery(
-        `SELECT index_name, non_unique, column_name
-         FROM information_schema.statistics
-         WHERE table_schema = ?
-           AND table_name = ?
-         ORDER BY index_name, seq_in_index`,
-        [database, table]
-      );
-      const [foreignKeyRows] = await safeQuery(
-        `SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
-         FROM information_schema.key_column_usage
-         WHERE table_schema = ?
-           AND table_name = ?
-           AND referenced_table_name IS NOT NULL
-         ORDER BY constraint_name, ordinal_position`,
-        [database, table]
-      );
-      const tableRows = await safeQuery(
-        `SELECT engine, table_rows, data_length, index_length, table_collation, create_time, table_comment
-         FROM information_schema.tables
-         WHERE table_schema = ?
-           AND table_name = ?
-         LIMIT 1`,
-        [database, table]
-      );
-      const ddlRows = await safeQuery(
-        `SHOW CREATE TABLE \`${database.replace(/`/g, '``')}\`.\`${table.replace(/`/g, '``')}\``
-      );
+      const [[columnRows], [indexRows], [foreignKeyRows], tableRows, ddlRows] = await Promise.all([
+        safeQuery(
+          `SELECT column_name, data_type, is_nullable, column_default, column_comment
+           FROM information_schema.columns
+           WHERE table_schema = ?
+             AND table_name = ?
+           ORDER BY ordinal_position`,
+          [database, table]
+        ),
+        safeQuery(
+          `SELECT index_name, non_unique, column_name
+           FROM information_schema.statistics
+           WHERE table_schema = ?
+             AND table_name = ?
+           ORDER BY index_name, seq_in_index`,
+          [database, table]
+        ),
+        safeQuery(
+          `SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
+           FROM information_schema.key_column_usage
+           WHERE table_schema = ?
+             AND table_name = ?
+             AND referenced_table_name IS NOT NULL
+           ORDER BY constraint_name, ordinal_position`,
+          [database, table]
+        ),
+        safeQuery(
+          `SELECT engine, table_rows, data_length, index_length, table_collation, create_time, table_comment
+           FROM information_schema.tables
+           WHERE table_schema = ?
+             AND table_name = ?
+           LIMIT 1`,
+          [database, table]
+        ),
+        safeQuery(
+          `SHOW CREATE TABLE \`${database.replace(/`/g, '``')}\`.\`${table.replace(/`/g, '``')}\``
+        )
+      ]);
 
       const tableMetaRow = Array.isArray(tableRows[0]) && tableRows[0][0] ? tableRows[0][0] : undefined;
       const ddlRow = Array.isArray(ddlRows[0]) && ddlRows[0][0] ? ddlRows[0][0] : undefined;
@@ -307,10 +337,12 @@ export class MysqlClient implements DbClient {
 
   private async connect(options: DbConnectOptions): Promise<MysqlSession> {
     if (options.mysqlConnection && options.pooledDatabase === options.config.database) {
-      return { connection: options.mysqlConnection, owned: false };
+      const shared = options.mysqlConnection;
+      return isMysqlPool(shared) ? { connection: shared, pool: shared } : { connection: shared };
     }
 
     const { config, password, timeoutMs = 30_000 } = options;
+    const mysql = await import('mysql2/promise');
     const connection = await mysql.createConnection({
       host: config.host,
       port: config.port,
@@ -320,32 +352,12 @@ export class MysqlClient implements DbClient {
       ssl: resolveSslOptions(config),
       connectTimeout: timeoutMs
     });
-    return { connection, owned: true };
+    return { connection, ownedConnection: connection };
   }
 
   private async release(session: MysqlSession): Promise<void> {
-    if (session.owned) {
-      await session.connection.end();
-    }
-  }
-
-  private async tryGetTotalCount(
-    connection: Connection,
-    sql: string,
-    params: unknown[]
-  ): Promise<number | undefined> {
-    if (!sql || /\bLIMIT\s+\d+/i.test(sql) || /\bOFFSET\s+\d+/i.test(sql)) {
-      return undefined;
-    }
-
-    try {
-      const [rows] = await connection.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS total_count FROM (${sql}) AS atdb_count`,
-        params as any[]
-      );
-      return parseTotalCount(rows?.[0]?.total_count);
-    } catch {
-      return undefined;
+    if (session.ownedConnection) {
+      await session.ownedConnection.end();
     }
   }
 }
@@ -361,23 +373,6 @@ function rowField(row: RowDataPacket, field: string): unknown {
   const lower = field.toLowerCase();
   if (lower in row) {
     return row[lower];
-  }
-  return undefined;
-}
-
-function stripTrailingSemicolon(sql: string): string {
-  return sql.trim().replace(/;+\s*$/g, '');
-}
-
-function parseTotalCount(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.trunc(value);
-  }
-  if (typeof value === 'bigint') {
-    return Number(value);
-  }
-  if (typeof value === 'string' && /^\d+$/.test(value)) {
-    return Number(value);
   }
   return undefined;
 }

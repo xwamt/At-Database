@@ -68,9 +68,13 @@ let unsubscribeDatabases: (() => void) | null = null;
 let unsubscribeNavigate: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
 let unsubscribePubSubMessage: (() => void) | null = null;
+let unsubscribePubSubBatch: (() => void) | null = null;
 let unsubscribePublishResult: (() => void) | null = null;
 let unsubscribeSlowLogs: (() => void) | null = null;
 let unsubscribeCliResult: (() => void) | null = null;
+
+// Store keeps messages oldest-first (stable ids); the feed shows newest first.
+const pubSubMessagesNewestFirst = computed(() => [...store.pubSubMessages].reverse());
 
 function fetchSlowLogs(count?: number): void {
   store.slowLogLoading = true;
@@ -652,6 +656,17 @@ onMounted(() => {
     store.addPubSubMessage(message.payload);
   });
 
+  // Batched variant: the extension may coalesce bursts into one message.
+  unsubscribePubSubBatch = props.bridge.on('redisPubSubBatch', (payload) => {
+    const message = payload as { panelId?: string; payloads?: RedisPubSubMessagePayload[] };
+    if (!message.panelId || message.panelId !== props.panelId || !Array.isArray(message.payloads)) {
+      return;
+    }
+    for (const item of message.payloads) {
+      store.addPubSubMessage(item);
+    }
+  });
+
   unsubscribePublishResult = props.bridge.on('redisPubSubPublishResult', (payload) => {
     const message = payload as { panelId?: string; channel?: string; receivers?: number };
     if (!message.panelId || message.panelId !== props.panelId) {
@@ -737,6 +752,7 @@ onBeforeUnmount(() => {
   unsubscribeNavigate?.();
   unsubscribeError?.();
   unsubscribePubSubMessage?.();
+  unsubscribePubSubBatch?.();
   unsubscribePublishResult?.();
   unsubscribeSlowLogs?.();
   unsubscribeCliResult?.();
@@ -953,7 +969,7 @@ watch(
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(msg, idx) in store.pubSubMessages" :key="idx">
+              <tr v-for="msg in pubSubMessagesNewestFirst" :key="msg.id">
                 <td class="mono-cell text-muted">{{ formatPubSubTime(msg.timestamp) }}</td>
                 <td class="mono-cell font-bold">{{ msg.channel }}</td>
                 <td class="mono-cell text-muted">{{ msg.pattern || '-' }}</td>

@@ -100,7 +100,7 @@ export const AT_DATABASE_TOOL_CATALOG: ToolCatalogEntry[] = [
         },
         limit: {
           type: 'number',
-          description: 'Maximum rows to return (default: 100)'
+          description: 'Maximum rows to return (default: 100, max: 1000)'
         }
       },
       required: ['connectionId', 'sql'],

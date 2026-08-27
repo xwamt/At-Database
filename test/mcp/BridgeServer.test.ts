@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AT_SERIES_TOKEN_HEADER } from '@at-series/mcp-hub';
 import { createBridgeRequestHandler } from '../../src/mcp/BridgeServer';
 
@@ -174,6 +174,104 @@ describe('BridgeRequestHandler', () => {
     expect(redisXaddRes.status).toBe(200);
     expect((redisXaddRes.body as any).ok).toBe(true);
     expect((redisXaddRes.body as any).result.id).toBe('1712345678000-0');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('applies a default row limit of 100 to unbounded SELECTs', async () => {
+    const dbClient = mockServices.createDbClient();
+
+    const res = await handler({
+      method: 'POST',
+      path: '/invoke',
+      headers: { [AT_SERIES_TOKEN_HEADER]: 'test-token-12345' },
+      body: JSON.stringify({
+        name: 'db_execute_query',
+        arguments: { connectionId: 'conn-pg', sql: 'SELECT * FROM users;' }
+      })
+    });
+
+    expect(res.status).toBe(200);
+    expect((res.body as any).ok).toBe(true);
+    // Assert the effective limit only; the exact wrapping strategy belongs to queryGuard.
+    const lastSql = String(dbClient.executeQuery.mock.calls.at(-1)![1]);
+    expect(lastSql).toContain('SELECT * FROM users');
+    expect(lastSql).toMatch(/LIMIT 100\s*$/);
+  });
+
+  it('clamps requested limits to 1000 and ignores non-finite values', async () => {
+    const dbClient = mockServices.createDbClient();
+
+    await handler({
+      method: 'POST',
+      path: '/invoke',
+      headers: { [AT_SERIES_TOKEN_HEADER]: 'test-token-12345' },
+      body: JSON.stringify({
+        name: 'db_execute_query',
+        arguments: { connectionId: 'conn-pg', sql: 'SELECT * FROM users', limit: 99999 }
+      })
+    });
+    expect(String(dbClient.executeQuery.mock.calls.at(-1)![1])).toMatch(/LIMIT 1000\s*$/);
+
+    await handler({
+      method: 'POST',
+      path: '/invoke',
+      headers: { [AT_SERIES_TOKEN_HEADER]: 'test-token-12345' },
+      body: JSON.stringify({
+        name: 'db_execute_query',
+        arguments: { connectionId: 'conn-pg', sql: 'SELECT * FROM users', limit: 'lots' }
+      })
+    });
+    expect(String(dbClient.executeQuery.mock.calls.at(-1)![1])).toMatch(/LIMIT 100\s*$/);
+  });
+
+  it('slices returned rows down to the effective limit', async () => {
+    const dbClient = mockServices.createDbClient();
+    dbClient.executeQuery.mockResolvedValueOnce({
+      columns: [{ name: 'val', dataType: 'int' }],
+      rows: Array.from({ length: 5 }, (_, i) => ({ val: i })),
+      rowCount: 5,
+      truncated: false
+    });
+
+    const res = await handler({
+      method: 'POST',
+      path: '/invoke',
+      headers: { [AT_SERIES_TOKEN_HEADER]: 'test-token-12345' },
+      body: JSON.stringify({
+        name: 'db_execute_query',
+        arguments: { connectionId: 'conn-pg', sql: 'SELECT * FROM users', limit: 2 }
+      })
+    });
+
+    expect((res.body as any).ok).toBe(true);
+    expect((res.body as any).result.rows).toHaveLength(2);
+    expect((res.body as any).result.truncated).toBe(true);
+  });
+
+  it('fails tool invocations that exceed the 30s timeout', async () => {
+    vi.useFakeTimers();
+    const dbClient = mockServices.createDbClient();
+    dbClient.executeQuery.mockReturnValueOnce(new Promise(() => {}));
+
+    const pending = handler({
+      method: 'POST',
+      path: '/invoke',
+      headers: { [AT_SERIES_TOKEN_HEADER]: 'test-token-12345' },
+      body: JSON.stringify({
+        name: 'db_execute_query',
+        arguments: { connectionId: 'conn-pg', sql: 'SELECT pg_sleep(9999)' }
+      })
+    });
+
+    await vi.advanceTimersByTimeAsync(30_001);
+    const res = await pending;
+
+    expect(res.status).toBe(200);
+    expect((res.body as any).ok).toBe(false);
+    expect((res.body as any).error.message).toContain('timed out');
   });
 
   it('handles /invoke for slow query and schema diff', async () => {
