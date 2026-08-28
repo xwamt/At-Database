@@ -16,6 +16,8 @@ coverage/
 docs/*
 !docs/releases
 !docs/releases/**
+!docs/plans
+!docs/plans/**
 DESIGN.md
 ops/
 
