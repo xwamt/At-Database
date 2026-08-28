@@ -19,10 +19,6 @@ export interface PendingGridChange {
   values?: Record<string, unknown>;
 }
 
-function parseEditValue(rawValue: string): CellValue {
-  return rawValue === '' ? null : rawValue;
-}
-
 function valuesEqual(a: CellValue, b: CellValue): boolean {
   return a === b;
 }
@@ -78,13 +74,18 @@ export function createRowsFromResult(
   });
 }
 
+/**
+ * Applies one cell edit. `rawValue` is taken literally: `''` stays an empty
+ * string and `null` explicitly means SQL NULL (set via the grid's "Set NULL"
+ * action) -- the two are distinct values (TASK-SQL-07).
+ */
 export function applyCellEdit(
   rows: EditableGridRow[],
   rowIndex: number,
   colIndex: number,
-  rawValue: string
+  rawValue: string | null
 ): EditableGridRow[] {
-  const value = parseEditValue(rawValue);
+  const value: CellValue = rawValue;
   return rows.map((row, i) => {
     if (i !== rowIndex) {
       return row;

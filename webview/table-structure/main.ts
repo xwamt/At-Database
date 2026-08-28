@@ -12,6 +12,7 @@ const target = document.body.dataset.target
   ? (JSON.parse(decodeURIComponent(document.body.dataset.target)) as {
       database?: string;
       table?: string;
+      schema?: string;
       driver?: string;
       connectionLabel?: string;
     })
@@ -23,6 +24,7 @@ createApp(App, {
   panelId,
   database: target.database ?? '',
   table: target.table ?? '',
+  schema: target.schema ?? undefined,
   driver: target.driver ?? '',
   connectionLabel: target.connectionLabel ?? ''
 })

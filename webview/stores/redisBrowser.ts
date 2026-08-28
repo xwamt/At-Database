@@ -15,9 +15,14 @@ export interface RedisKeyDetailState {
   keyType: RedisValueType;
   value: unknown;
   ttl: number;
+  /** True when a single value exceeded the 256KB byte cap (not "more elements exist"). */
   truncated: boolean;
   display?: 'text' | 'base64';
   byteLength?: number;
+  /** Cursor for the next collection page; null when fully loaded. */
+  nextCursor: string | null;
+  /** Total collection size (HLEN/LLEN/SCARD/ZCARD/XLEN). */
+  elementCount?: number;
 }
 
 export interface RedisScanResultMessage {
@@ -36,6 +41,60 @@ export interface RedisKeyDetailMessage {
   truncated: boolean;
   display?: 'text' | 'base64';
   byteLength?: number;
+  nextCursor?: string | null;
+  elementCount?: number;
+  /** True when this payload is a continuation page that should merge into the current detail. */
+  appended?: boolean;
+}
+
+/**
+ * Merges a continuation page into the currently loaded detail. Pure function
+ * so pagination merging is unit-testable without the store.
+ */
+export function mergeKeyDetailPage(
+  prev: RedisKeyDetailState,
+  page: RedisKeyDetailMessage
+): RedisKeyDetailState {
+  let value: unknown = page.value;
+
+  if (prev.keyType === 'hash') {
+    const prevRecord = (prev.value ?? {}) as Record<string, string>;
+    const pageRecord = (page.value ?? {}) as Record<string, string>;
+    value = { ...prevRecord, ...pageRecord };
+  } else if (Array.isArray(prev.value) && Array.isArray(page.value)) {
+    value = [...prev.value, ...page.value];
+  }
+
+  return {
+    key: prev.key,
+    keyType: prev.keyType,
+    value,
+    ttl: page.ttl,
+    truncated: prev.truncated || page.truncated,
+    display: prev.display,
+    byteLength: prev.byteLength,
+    nextCursor: page.nextCursor ?? null,
+    elementCount: page.elementCount ?? prev.elementCount
+  };
+}
+
+/**
+ * Computes the hash save payload from the loaded snapshot vs. the edited
+ * field rows: fields present in the snapshot but absent from the edit are
+ * returned as `delFields` so the backend can HDEL them (RD-03).
+ */
+export function diffHashFields(
+  original: Record<string, string>,
+  edited: Array<{ field: string; value: string }>
+): { value: Record<string, string>; delFields: string[] } {
+  const value: Record<string, string> = {};
+  for (const item of edited) {
+    if (item.field.trim() !== '') {
+      value[item.field] = item.value;
+    }
+  }
+  const delFields = Object.keys(original ?? {}).filter((field) => !(field in value));
+  return { value, delFields };
 }
 
 export interface RedisPubSubMessagePayload {
@@ -81,6 +140,8 @@ export interface RedisCliEntry {
   result: string;
   durationMs?: number;
   isError?: boolean;
+  /** True when a dangerous command's confirmation dialog was dismissed. */
+  cancelled?: boolean;
   timestamp: number;
 }
 
@@ -223,6 +284,19 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
     loading.value = false;
     error.value = '';
     selectedKey.value = payload.key;
+
+    const current = detail.value;
+    if (
+      payload.appended === true &&
+      current !== null &&
+      current.key === payload.key &&
+      current.keyType === payload.keyType
+    ) {
+      // Continuation page: merge into the loaded detail instead of replacing.
+      detail.value = markRaw(mergeKeyDetailPage(current, payload));
+      return;
+    }
+
     // Values can be huge (lists, streams, binary blobs); never proxy them.
     detail.value = markRaw({
       key: payload.key,
@@ -231,8 +305,16 @@ export const useRedisBrowserStore = defineStore('redisBrowser', () => {
       ttl: payload.ttl,
       truncated: payload.truncated,
       display: payload.display,
-      byteLength: payload.byteLength
+      byteLength: payload.byteLength,
+      nextCursor: payload.nextCursor ?? null,
+      elementCount: payload.elementCount
     });
+
+    // Newly created keys (redisCreateKey) and direct navigations may not be in
+    // the scanned list yet; surface them at the top so they are selectable.
+    if (!keys.value.includes(payload.key)) {
+      keys.value = [payload.key, ...keys.value];
+    }
   }
 
   function applyError(payload: RedisErrorMessage): void {

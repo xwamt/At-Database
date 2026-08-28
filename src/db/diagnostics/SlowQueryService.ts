@@ -1,3 +1,4 @@
+import { t } from '../../i18n/t';
 import type { ConnectionService } from '../ConnectionService';
 import type { DbClient, SupportedDriver } from '../DbClient';
 import type { QueryResult } from '../types';
@@ -24,12 +25,24 @@ export interface SlowQueryDigest {
   rowsSent: number;
 }
 
+export type DigestNoticeCode =
+  | 'mysql_performance_schema_disabled'
+  | 'pg_stat_statements_missing';
+
 export interface SlowQueryDiagnostics {
   processes: ProcessItem[];
   slowQueries: SlowQueryDigest[];
   hasDigestSupport: boolean;
+  /** Localized, ready-to-display notice; derived from {@link digestNoticeCode}. */
   digestNotice?: string;
+  /** Stable machine-readable code (e.g. for MCP agents). */
+  digestNoticeCode?: DigestNoticeCode;
 }
+
+const DIGEST_NOTICE_MESSAGES: Record<DigestNoticeCode, () => string> = {
+  mysql_performance_schema_disabled: () => t('MySQL performance_schema is not enabled or accessible.'),
+  pg_stat_statements_missing: () => t('PostgreSQL pg_stat_statements extension is not enabled in this database.')
+};
 
 export class SlowQueryService {
   constructor(
@@ -47,24 +60,35 @@ export class SlowQueryService {
     return this.getPgDiagnostics(connectionId);
   }
 
+  /**
+   * Returns `false` when the server reported the signal was not delivered.
+   * PostgreSQL's pg_cancel_backend/pg_terminate_backend return a boolean
+   * instead of raising for unknown or unauthorized pids, so the result row
+   * must be inspected; MySQL's KILL raises on failure, so reaching the end
+   * of the statement means success.
+   */
   async killProcess(
     connectionId: string,
     driver: 'postgresql' | 'mysql',
     processId: string | number,
     mode: 'query' | 'connection' = 'query'
-  ): Promise<void> {
+  ): Promise<boolean> {
     const client = this.getClient(driver);
-    await this.connectionService.withSql(connectionId, async (options) => {
+    return this.connectionService.withSql(connectionId, async (options) => {
       if (driver === 'mysql') {
         const sql = mode === 'query' ? `KILL QUERY ${Number(processId)}` : `KILL ${Number(processId)}`;
         await client.executeQuery(options, sql);
-      } else {
-        const sql =
-          mode === 'query'
-            ? `SELECT pg_cancel_backend(${Number(processId)}) AS result`
-            : `SELECT pg_terminate_backend(${Number(processId)}) AS result`;
-        await client.executeQuery(options, sql);
+        return true;
       }
+      const sql =
+        mode === 'query'
+          ? `SELECT pg_cancel_backend(${Number(processId)}) AS result`
+          : `SELECT pg_terminate_backend(${Number(processId)}) AS result`;
+      const result = await client.executeQuery(options, sql);
+      const value = result.rows[0]?.result;
+      // The pg driver usually maps booleans to JS true/false; 't'/'true'
+      // covers raw string mode.
+      return value === true || value === 't' || value === 'true';
     });
   }
 
@@ -96,7 +120,7 @@ export class SlowQueryService {
       // 2. Slow query digest
       let slowQueries: SlowQueryDigest[] = [];
       let hasDigestSupport = true;
-      let digestNotice: string | undefined;
+      let digestNoticeCode: DigestNoticeCode | undefined;
 
       try {
         const digestResult = await client.executeQuery(
@@ -126,16 +150,17 @@ export class SlowQueryService {
           rowsExamined: Number(row.rowsExamined ?? 0),
           rowsSent: Number(row.rowsSent ?? 0)
         }));
-      } catch (err) {
+      } catch {
         hasDigestSupport = false;
-        digestNotice = 'MySQL performance_schema is not enabled or accessible.';
+        digestNoticeCode = 'mysql_performance_schema_disabled';
       }
 
       return {
         processes,
         slowQueries,
         hasDigestSupport,
-        digestNotice
+        digestNotice: digestNoticeCode ? DIGEST_NOTICE_MESSAGES[digestNoticeCode]() : undefined,
+        digestNoticeCode
       };
     });
   }
@@ -174,7 +199,7 @@ export class SlowQueryService {
       // 2. Slow query digest from pg_stat_statements
       let slowQueries: SlowQueryDigest[] = [];
       let hasDigestSupport = true;
-      let digestNotice: string | undefined;
+      let digestNoticeCode: DigestNoticeCode | undefined;
 
       try {
         const digestResult = await client.executeQuery(
@@ -205,14 +230,15 @@ export class SlowQueryService {
         }));
       } catch {
         hasDigestSupport = false;
-        digestNotice = 'PostgreSQL pg_stat_statements extension is not enabled in this database.';
+        digestNoticeCode = 'pg_stat_statements_missing';
       }
 
       return {
         processes,
         slowQueries,
         hasDigestSupport,
-        digestNotice
+        digestNotice: digestNoticeCode ? DIGEST_NOTICE_MESSAGES[digestNoticeCode]() : undefined,
+        digestNoticeCode
       };
     });
   }

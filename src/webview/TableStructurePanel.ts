@@ -23,7 +23,8 @@ export class TableStructurePanel {
     database: string,
     table: string,
     connectionService: ConnectionService,
-    getClient: (driver: SupportedDriver) => DbClient
+    getClient: (driver: SupportedDriver) => DbClient,
+    schema?: string
   ): void {
     if (connection.driver === 'redis') {
       void vscode.window.showErrorMessage(
@@ -32,20 +33,24 @@ export class TableStructurePanel {
       return;
     }
 
-    const panelKey = `${connection.id}:${database}:${table}`;
+    // schema is part of the key: same-named tables in two schemas must each
+    // get their own panel while repeats of the same table reveal the
+    // existing one.
+    const panelKey = `${connection.id}:${database}:${schema ?? ''}:${table}`;
     const existing = activeStructurePanels.get(panelKey);
     if (existing) {
       existing.reveal(vscode.ViewColumn.Active);
       return;
     }
 
+    const displayName = schema && schema !== 'public' ? `${schema}.${table}` : table;
     const panelId = randomUUID();
     // The structure view is cheap to refetch: the webview re-sends
     // `getTableStructure` on every mount, so the context does not need to be
     // kept alive while the tab is hidden.
     const panel = vscode.window.createWebviewPanel(
       'dbTableStructure',
-      t('Structure: {table}', { table }),
+      t('Structure: {table}', { table: displayName }),
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -62,6 +67,7 @@ export class TableStructurePanel {
       JSON.stringify({
         database,
         table,
+        schema,
         driver: connection.driver,
         connectionLabel: connection.label
       })
@@ -88,7 +94,7 @@ export class TableStructurePanel {
         const client = getClient(connection.driver);
         const structure = await connectionService.withSql(
           connection.id,
-          (options) => client.getTableStructure(options, database, table),
+          (options) => client.getTableStructure(options, database, table, schema),
           { database }
         );
         panel.webview.postMessage({

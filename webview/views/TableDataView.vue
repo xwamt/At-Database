@@ -6,6 +6,7 @@ import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.v
 import ColumnFilterPopover from '../components/dbx/ColumnFilterPopover.vue';
 import TablePropertyDrawer from '../components/dbx/TablePropertyDrawer.vue';
 import type { PendingGridChange } from '../lib/dbx/gridEditState';
+import { shouldAcceptResponse } from '../lib/dbx/staleResponse';
 import type { TableStructure } from '../../src/db/types';
 import { t } from '../i18n';
 
@@ -45,10 +46,32 @@ const visibleColumns = ref<string[]>([]);
 const tableDrawerOpen = ref(false);
 const structureData = ref<TableStructure | null>(null);
 const structureLoading = ref(false);
-const confirmRequest = ref<{ requestId: string; sql: string; reason?: string } | null>(null);
+const confirmRequest = ref<{
+  requestId: string;
+  sql: string;
+  reason?: string;
+  findings?: Array<{ statement: string; reason: string }>;
+} | null>(null);
 const currentWhere = ref('');
 const currentOrderBy = ref('');
 const isCustomQuery = ref(false);
+
+// Monotonic request id shared by fetchPage / executeSql / reload so a slow
+// stale response cannot overwrite a newer one (TASK-SQL-13). Responses
+// without a requestId (initial load, commit refresh) stay accepted.
+let requestSeq = 0;
+let activeRequestId = 0;
+
+function nextRequestId(): string {
+  activeRequestId = ++requestSeq;
+  return String(activeRequestId);
+}
+
+function isStaleResponse(requestId: unknown): boolean {
+  const incoming =
+    requestId === undefined || requestId === null ? undefined : String(requestId);
+  return !shouldAcceptResponse(String(activeRequestId), incoming);
+}
 
 const tableMeta = ref<{
   editable: boolean;
@@ -97,6 +120,9 @@ function updateBaseSql(): void {
 
 function handleReload(): void {
   isCustomQuery.value = false;
+  // A reload invalidates any in-flight paged/custom requests; the reload
+  // response itself arrives without a requestId and is accepted.
+  nextRequestId();
   props.vscode.postMessage({
     type: 'reload',
     panelId: props.panelId
@@ -111,7 +137,12 @@ function handleFetchPage(payload: {
   customWhere?: string;
   customOrderBy?: string;
 }): void {
-  props.vscode.postMessage({ type: 'fetchPage', panelId: props.panelId, ...payload });
+  props.vscode.postMessage({
+    type: 'fetchPage',
+    panelId: props.panelId,
+    requestId: nextRequestId(),
+    ...payload
+  });
 }
 
 function handleCommit(payload: { changes: PendingGridChange[] }): void {
@@ -127,7 +158,23 @@ function handleExecuteSql(sql: string): void {
   props.vscode.postMessage({
     type: 'executeSql',
     panelId: props.panelId,
+    requestId: nextRequestId(),
     sql
+  });
+}
+
+/** Forwards a grid export request to the host (TASK-SQL-06). */
+function handleExportResults(payload: { format: 'csv' | 'json' }): void {
+  const current = result.value;
+  if (!current || current.rows.length === 0) {
+    return;
+  }
+  props.vscode.postMessage({
+    type: 'exportResults',
+    panelId: props.panelId,
+    format: payload.format,
+    columns: current.columns.map((column) => column.name),
+    rows: current.rows
   });
 }
 
@@ -196,8 +243,8 @@ onMounted(() => {
   });
 
   props.bridge.on('customSqlResult', (payload) => {
-    const msg = payload as { panelId?: string; result?: DbxGridResult };
-    if (msg.panelId !== props.panelId || !msg.result) return;
+    const msg = payload as { panelId?: string; requestId?: unknown; result?: DbxGridResult };
+    if (msg.panelId !== props.panelId || !msg.result || isStaleResponse(msg.requestId)) return;
     sqlLoading.value = false;
     result.value = mapResult(msg.result);
     isCustomQuery.value = true;
@@ -213,13 +260,29 @@ onMounted(() => {
   });
 
   props.bridge.on('requestConfirm', (payload) => {
-    const msg = payload as { panelId?: string; requestId: string; sql: string; reason?: string };
+    const msg = payload as {
+      panelId?: string;
+      requestId: string;
+      sql: string;
+      reason?: string;
+      findings?: Array<{ statement?: unknown; reason?: unknown }>;
+    };
     if (msg.panelId !== props.panelId) return;
     sqlLoading.value = false;
+    // TASK-SQL-05: list every flagged statement with its reason.
+    const findings = Array.isArray(msg.findings)
+      ? msg.findings
+          .filter((finding) => finding && typeof finding === 'object')
+          .map((finding) => ({
+            statement: String(finding.statement ?? ''),
+            reason: String(finding.reason ?? '')
+          }))
+      : undefined;
     confirmRequest.value = {
       requestId: msg.requestId,
       sql: msg.sql,
-      reason: msg.reason
+      reason: msg.reason,
+      findings: findings && findings.length > 0 ? findings : undefined
     };
   });
 
@@ -238,8 +301,8 @@ onMounted(() => {
   });
 
   props.bridge.on('queryError', (payload) => {
-    const msg = payload as { panelId?: string; message?: string };
-    if (msg.panelId !== props.panelId) return;
+    const msg = payload as { panelId?: string; requestId?: unknown; message?: string };
+    if (msg.panelId !== props.panelId || isStaleResponse(msg.requestId)) return;
     loading.value = false;
     sqlLoading.value = false;
     const message = String(msg.message ?? 'Error');
@@ -260,6 +323,7 @@ onMounted(() => {
   props.bridge.on('pageResult', (payload) => {
     const msg = payload as {
       panelId?: string;
+      requestId?: unknown;
       result?: DbxGridResult;
       tableMeta?: {
         editable?: boolean;
@@ -268,7 +332,7 @@ onMounted(() => {
         reason?: string;
       };
     };
-    if (msg.panelId !== props.panelId || !msg.result) return;
+    if (msg.panelId !== props.panelId || !msg.result || isStaleResponse(msg.requestId)) return;
     result.value = mapResult(msg.result);
     if (msg.tableMeta && !isCustomQuery.value) {
       tableMeta.value = {
@@ -377,6 +441,7 @@ onMounted(() => {
       @reload="handleReload"
       @fetch-page="handleFetchPage"
       @commit="handleCommit"
+      @export-results="handleExportResults"
       @update:where="currentWhere = $event; updateBaseSql()"
       @update:order-by="currentOrderBy = $event; updateBaseSql()"
     />
@@ -412,7 +477,13 @@ onMounted(() => {
         <p class="confirm-desc">
           {{ confirmRequest.reason || t('queryWorkspace.confirmDesc') }}
         </p>
-        <pre class="confirm-sql"><code>{{ confirmRequest.sql }}</code></pre>
+        <ul v-if="confirmRequest.findings" class="confirm-findings">
+          <li v-for="(finding, index) in confirmRequest.findings" :key="index">
+            <span class="confirm-finding-reason">{{ finding.reason }}</span>
+            <code class="confirm-finding-sql">{{ finding.statement }}</code>
+          </li>
+        </ul>
+        <pre v-else class="confirm-sql"><code>{{ confirmRequest.sql }}</code></pre>
         <div class="confirm-actions">
           <button type="button" class="dbx-btn" @click="replyDestructiveConfirm(false)">{{ t('queryWorkspace.cancel') }}</button>
           <button type="button" class="dbx-btn dbx-btn-danger" @click="replyDestructiveConfirm(true)">
@@ -522,6 +593,36 @@ onMounted(() => {
   max-height: 120px;
   overflow-y: auto;
   white-space: pre-wrap;
+}
+
+.confirm-findings {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: grid;
+  gap: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.confirm-findings li {
+  display: grid;
+  gap: 2px;
+}
+
+.confirm-finding-reason {
+  font-weight: 600;
+}
+
+.confirm-finding-sql {
+  padding: 4px 6px;
+  background: var(--muted);
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .confirm-actions {

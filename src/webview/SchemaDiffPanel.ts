@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
-import type { SchemaDiffService } from '../db/diff/SchemaDiffService';
+import type { SchemaDiffResult, SchemaDiffService } from '../db/diff/SchemaDiffService';
 import { createNoopLogger, type Logger } from '../diagnostics/logger';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import { webviewStyles } from './assets';
@@ -26,7 +26,9 @@ export class SchemaDiffPanel {
     sourceDb: string,
     targetDb: string,
     diffService: SchemaDiffService,
-    logger: Logger = createNoopLogger()
+    logger: Logger = createNoopLogger(),
+    sourceSchema?: string,
+    targetSchema?: string
   ): void {
     const panelId = randomUUID();
     const panel = vscode.window.createWebviewPanel(
@@ -58,6 +60,10 @@ export class SchemaDiffPanel {
       }
     );
 
+    // Extension-side copy of the last diff so "save .sql" never depends on
+    // the webview echoing potentially large SQL back over the message bridge.
+    let lastResult: SchemaDiffResult | null = null;
+
     const runDiff = async () => {
       try {
         logger.info(`Comparing schemas: ${sourceDb} (${sourceConnection.label}) -> ${targetDb} (${targetConnection.label})`);
@@ -66,8 +72,11 @@ export class SchemaDiffPanel {
           sourceDb,
           targetConnection.id,
           targetDb,
-          sourceConnection.driver as 'postgresql' | 'mysql'
+          sourceConnection.driver as 'postgresql' | 'mysql',
+          sourceSchema,
+          targetSchema
         );
+        lastResult = result;
         logger.info(`Schema comparison complete: ${result.tables.length} tables compared`);
         panel.webview.postMessage({
           type: 'diffResult',
@@ -92,6 +101,26 @@ export class SchemaDiffPanel {
 
       if (message.type === 'runDiff') {
         await runDiff();
+        return;
+      }
+
+      if (message.type === 'saveMigrationSql') {
+        const sqlText = lastResult?.migrationSql ?? '';
+        if (!sqlText.trim()) {
+          void vscode.window.showWarningMessage(t('No migration SQL to save.'));
+          return;
+        }
+        const saveUri = await vscode.window.showSaveDialog({
+          defaultUri: vscode.Uri.file(`${sourceDb}_to_${targetDb}_migration.sql`),
+          filters: { 'SQL Files': ['sql'] }
+        });
+        if (saveUri) {
+          await vscode.workspace.fs.writeFile(saveUri, Buffer.from(sqlText, 'utf8'));
+          void vscode.window.showInformationMessage(
+            t('Export completed: {path}', { path: saveUri.fsPath })
+          );
+        }
+        return;
       }
     });
 

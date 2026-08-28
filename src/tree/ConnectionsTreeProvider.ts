@@ -2,8 +2,9 @@ import * as vscode from 'vscode';
 import type { ConnectionManager } from '../config/ConnectionManager';
 import type { ConnectionService } from '../db/ConnectionService';
 import { createDbClient } from '../db/DbClient';
-import { RedisClient } from '../db/RedisClient';
+import { REDIS_SCAN_ALL_MAX_KEYS, RedisClient } from '../db/RedisClient';
 import { buildRedisKeyTree, type RedisKeyTreeNode } from '../db/redisKeyTree';
+import { t } from '../i18n/t';
 import {
   ConnectionTreeItem,
   DatabaseTreeItem,
@@ -11,7 +12,9 @@ import {
   RedisDatabaseTreeItem,
   RedisKeyTreeItem,
   RedisNamespaceFolderTreeItem,
-  TableTreeItem
+  SchemaTreeItem,
+  TableTreeItem,
+  ViewTreeItem
 } from './TreeItems';
 
 const redisClient = new RedisClient();
@@ -27,6 +30,26 @@ function findNodeByPath(nodes: RedisKeyTreeNode[], targetPath: string): RedisKey
     }
   }
   return undefined;
+}
+
+/**
+ * Informational leaf appended when the key scan stopped at the
+ * REDIS_SCAN_ALL_MAX_KEYS cap, so a partial keyspace is never mistaken for a
+ * complete one. Clicking it opens the Redis browser scoped to the same
+ * db/namespace, where SCAN-based search covers the full keyspace.
+ */
+function createRedisTruncatedNoticeItem(target: vscode.TreeItem): vscode.TreeItem {
+  const label = t('Showing first {n} keys — open browser to search all', { n: REDIS_SCAN_ALL_MAX_KEYS });
+  const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+  item.iconPath = new vscode.ThemeIcon('info');
+  item.contextValue = 'redisTruncatedNotice';
+  item.tooltip = label;
+  item.command = {
+    command: 'dbManager.openRedis',
+    title: t('Open Redis Browser'),
+    arguments: [target]
+  };
+  return item;
 }
 
 function convertNodeToTreeItem(
@@ -138,10 +161,14 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       }
 
       try {
-        const tree = await this.getRedisKeyTree(element.connectionId, element.databaseIndex);
-        return tree.map((node) =>
+        const { tree, truncated } = await this.getRedisKeyTree(element.connectionId, element.databaseIndex);
+        const items = tree.map((node) =>
           convertNodeToTreeItem(element.connectionId, element.databaseIndex, node)
         );
+        if (truncated) {
+          items.push(createRedisTruncatedNoticeItem(element));
+        }
+        return items;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         void vscode.window.showErrorMessage(message);
@@ -151,14 +178,20 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
 
     if (element instanceof RedisNamespaceFolderTreeItem) {
       try {
-        const tree = await this.getRedisKeyTree(element.connectionId, element.databaseIndex);
+        const { tree, truncated } = await this.getRedisKeyTree(element.connectionId, element.databaseIndex);
         const targetNode = findNodeByPath(tree, element.fullPath);
         if (!targetNode) {
           return [];
         }
-        return targetNode.children.map((child) =>
+        const items = targetNode.children.map((child) =>
           convertNodeToTreeItem(element.connectionId, element.databaseIndex, child)
         );
+        // Namespace counts may be understated when the scan was truncated, so
+        // the notice is repeated at every level built from the partial scan.
+        if (truncated) {
+          items.push(createRedisTruncatedNoticeItem(element));
+        }
+        return items;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         void vscode.window.showErrorMessage(message);
@@ -171,6 +204,24 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
       if (!connection) {
         return [];
       }
+
+      if (connection.driver === 'postgresql') {
+        // PostgreSQL gets a schema layer: Connection -> Database -> Schema -> Table.
+        const schemas = await this.connectionService.getCachedSchema(
+          `${element.connectionId}:${element.database}:schemas`,
+          () =>
+            this.connectionService.withSql(
+              element.connectionId,
+              (options) =>
+                createDbClient(connection.driver).listSchemas(options, element.database),
+              { database: element.database }
+            )
+        );
+        return schemas.map(
+          (schema) => new SchemaTreeItem(element.connectionId, element.database, schema)
+        );
+      }
+
       const tables = await this.connectionService.getCachedSchema(
         `${element.connectionId}:${element.database}:tables`,
         () =>
@@ -182,8 +233,34 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
             );
           })
       );
-      return tables.map(
-        (table) => new TableTreeItem(element.connectionId, element.database, table)
+      return tables.map((relation) =>
+        relation.type === 'view'
+          ? new ViewTreeItem(element.connectionId, element.database, relation.name)
+          : new TableTreeItem(element.connectionId, element.database, relation.name)
+      );
+    }
+
+    if (element instanceof SchemaTreeItem) {
+      const connection = await this.manager.getConnection(element.connectionId);
+      if (!connection) {
+        return [];
+      }
+      const tables = await this.connectionService.getCachedSchema(
+        `${element.connectionId}:${element.database}:${element.schema}:tables`,
+        () =>
+          this.connectionService.withSql(element.connectionId, (options) => {
+            const client = createDbClient(connection.driver);
+            return client.listTables(
+              { ...options, config: { ...options.config, database: element.database } },
+              element.database,
+              element.schema
+            );
+          })
+      );
+      return tables.map((relation) =>
+        relation.type === 'view'
+          ? new ViewTreeItem(element.connectionId, element.database, relation.name, element.schema)
+          : new TableTreeItem(element.connectionId, element.database, relation.name, element.schema)
       );
     }
     return [];
@@ -192,19 +269,23 @@ export class ConnectionsTreeProvider implements vscode.TreeDataProvider<vscode.T
   /**
    * Caches the fully built key tree (not just the raw key list) so expanding
    * a namespace folder reuses the structure instead of rebuilding it from
-   * thousands of keys on every getChildren call.
+   * thousands of keys on every getChildren call. `truncated` records whether
+   * the scan stopped at the key cap so callers can surface it.
    */
-  private getRedisKeyTree(connectionId: string, databaseIndex: number): Promise<RedisKeyTreeNode[]> {
+  private getRedisKeyTree(
+    connectionId: string,
+    databaseIndex: number
+  ): Promise<{ tree: RedisKeyTreeNode[]; truncated: boolean }> {
     const dbStr = String(databaseIndex);
     return this.connectionService.getCachedSchema(
       `${connectionId}:redis:${dbStr}:keytree`,
       async () => {
-        const keys = await this.connectionService.withRedis(
+        const { keys, truncated } = await this.connectionService.withRedis(
           connectionId,
-          (options) => redisClient.scanAllKeys(options, '*'),
+          (options) => redisClient.scanAllKeysWithMeta(options, '*'),
           { database: dbStr }
         );
-        return buildRedisKeyTree(keys);
+        return { tree: buildRedisKeyTree(keys), truncated };
       }
     );
   }

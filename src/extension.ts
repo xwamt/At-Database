@@ -15,7 +15,8 @@ import {
   RedisKeyTreeItem,
   RedisKeysFolder,
   RedisNamespaceFolderTreeItem,
-  TableTreeItem
+  TableTreeItem,
+  ViewTreeItem
 } from './tree/TreeItems';
 import { ConnectionFormPanel } from './webview/ConnectionFormPanel';
 import { broadcastTheme } from './webview/panelTracker';
@@ -36,6 +37,7 @@ import { detectHostApp } from '@at-series/mcp-hub';
 import { BridgeServer } from './mcp/BridgeServer';
 import { syncPackagedHub } from './mcp/hubSync';
 import { ensureAtSeriesConfigForCurrentIde, uninstallAtSeriesConfigForCurrentIde } from './mcp/McpConfigInstaller';
+import { isMcpAutoStartEnabled, isMcpWriteAllowed } from './config/settings';
 import { t } from './i18n/t';
 import type { HostKeyPrompts } from './ssh/sshConnect';
 
@@ -96,6 +98,86 @@ export function activate(context: vscode.ExtensionContext): void {
   const exportService = new DataExportService(connectionService, createDbClient);
   const importService = new DataImportService(connectionService, createDbClient);
 
+  /**
+   * Shared driver for the exportCsv / exportSqlDump commands (TASK-SQL-11):
+   * streams to the chosen file with a progress notification, cancellation
+   * (partial file already removed by the service), and an explicit warning
+   * when the export was truncated at the row cap.
+   */
+  async function runStreamingTableExport(
+    item: TableTreeItem | undefined,
+    spec: {
+      defaultFileName: (table: string) => string;
+      filters: Record<string, string[]>;
+      exportToFile: (
+        connection: ConnectionConfig,
+        tableItem: TableTreeItem,
+        filePath: string,
+        hooks: import('./db/export/DataExportService').ExportProgressHooks
+      ) => Promise<import('./db/export/DataExportService').ExportFileResult>;
+    }
+  ): Promise<void> {
+    if (!item) {
+      void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
+      return;
+    }
+    const connection = await connectionManager.getConnection(item.connectionId);
+    if (!connection) {
+      void vscode.window.showErrorMessage(t('Connection not found.'));
+      return;
+    }
+    // Ask for the destination first so a cancelled dialog costs no queries.
+    const saveUri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(spec.defaultFileName(item.table)),
+      filters: spec.filters
+    });
+    if (!saveUri) {
+      return;
+    }
+
+    try {
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: t('Exporting {table}...', { table: item.table }),
+          cancellable: true
+        },
+        (progress, token) =>
+          spec.exportToFile(connection, item, saveUri.fsPath, {
+            isCancelled: () => token.isCancellationRequested,
+            onRows: (written) => {
+              progress.report({ message: t('{count} rows written', { count: written }) });
+            }
+          })
+      );
+
+      if (result.cancelled) {
+        void vscode.window.showWarningMessage(
+          t('Export cancelled. The partial file was removed.')
+        );
+        return;
+      }
+      if (result.truncated) {
+        void vscode.window.showWarningMessage(
+          t('Export truncated: wrote the first {count} rows to {path}.', {
+            count: String(result.rowCount),
+            path: saveUri.fsPath
+          })
+        );
+        return;
+      }
+      void vscode.window.showInformationMessage(
+        t('Export completed: {path}', { path: saveUri.fsPath })
+      );
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        t('Export failed: {message}', {
+          message: error instanceof Error ? error.message : String(error)
+        })
+      );
+    }
+  }
+
   treeProvider = new ConnectionsTreeProvider(connectionManager, sqlService, context.extensionUri);
 
   context.subscriptions.push(
@@ -145,6 +227,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('dbManager.deleteConnection', async (item?: ConnectionTreeItem) => {
       if (!item?.connection) {
         void vscode.window.showErrorMessage(t('Please run this command from a connection item.'));
+        return;
+      }
+
+      const confirm = await vscode.window.showWarningMessage(
+        t('Delete connection "{label}"? Saved credentials will also be removed.', {
+          label: item.connection.label
+        }),
+        { modal: true },
+        t('Delete')
+      );
+      if (confirm !== t('Delete')) {
         return;
       }
 
@@ -206,50 +299,58 @@ export function activate(context: vscode.ExtensionContext): void {
         QueryPanel.open(context, picked.connection, sqlService, createDbClient);
       }
     ),
-    vscode.commands.registerCommand('dbManager.openTable', async (item?: TableTreeItem) => {
-      if (!item) {
-        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
-        return;
-      }
+    vscode.commands.registerCommand(
+      'dbManager.openTable',
+      async (item?: TableTreeItem | ViewTreeItem) => {
+        if (!item) {
+          void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
+          return;
+        }
 
-      const connection = await connectionManager.getConnection(item.connectionId);
-      if (!connection) {
-        void vscode.window.showErrorMessage(t('Connection not found.'));
-        return;
-      }
+        const connection = await connectionManager.getConnection(item.connectionId);
+        if (!connection) {
+          void vscode.window.showErrorMessage(t('Connection not found.'));
+          return;
+        }
 
-      const queryConnection = { ...connection, database: item.database };
-      TableDataPanel.open(
-        context,
-        queryConnection,
-        item.database,
-        item.table,
-        sqlService,
-        createDbClient
-      );
-    }),
-    vscode.commands.registerCommand('dbManager.showTableStructure', async (item?: TableTreeItem) => {
-      if (!item) {
-        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
-        return;
+        const queryConnection = { ...connection, database: item.database };
+        TableDataPanel.open(
+          context,
+          queryConnection,
+          item.database,
+          item.table,
+          sqlService,
+          createDbClient,
+          item.schema
+        );
       }
+    ),
+    vscode.commands.registerCommand(
+      'dbManager.showTableStructure',
+      async (item?: TableTreeItem | ViewTreeItem) => {
+        if (!item) {
+          void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
+          return;
+        }
 
-      const connection = await connectionManager.getConnection(item.connectionId);
-      if (!connection) {
-        void vscode.window.showErrorMessage(t('Connection not found.'));
-        return;
+        const connection = await connectionManager.getConnection(item.connectionId);
+        if (!connection) {
+          void vscode.window.showErrorMessage(t('Connection not found.'));
+          return;
+        }
+
+        const structureConnection = { ...connection, database: item.database };
+        TableStructurePanel.open(
+          context,
+          structureConnection,
+          item.database,
+          item.table,
+          sqlService,
+          createDbClient,
+          item.schema
+        );
       }
-
-      const structureConnection = { ...connection, database: item.database };
-      TableStructurePanel.open(
-        context,
-        structureConnection,
-        item.database,
-        item.table,
-        sqlService,
-        createDbClient
-      );
-    }),
+    ),
     vscode.commands.registerCommand(
       'dbManager.showSlowQueries',
       async (item?: ConnectionTreeItem | DatabaseTreeItem) => {
@@ -327,58 +428,36 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
     vscode.commands.registerCommand('dbManager.exportCsv', async (item?: TableTreeItem) => {
-      if (!item) {
-        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
-        return;
-      }
-      const connection = await connectionManager.getConnection(item.connectionId);
-      if (!connection) {
-        void vscode.window.showErrorMessage(t('Connection not found.'));
-        return;
-      }
-      // Ask for the destination first so a cancelled dialog costs no queries.
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(`${item.table}.csv`),
-        filters: { 'CSV Files': ['csv'] }
+      await runStreamingTableExport(item, {
+        defaultFileName: (table) => `${table}.csv`,
+        filters: { 'CSV Files': ['csv'] },
+        exportToFile: (connection, tableItem, filePath, hooks) =>
+          exportService.exportTableToCsvFile(
+            connection.id,
+            connection.driver as 'postgresql' | 'mysql',
+            tableItem.database,
+            tableItem.table,
+            filePath,
+            { schema: tableItem.schema },
+            hooks
+          )
       });
-      if (!saveUri) {
-        return;
-      }
-      const csv = await exportService.exportTableToCsv(
-        connection.id,
-        connection.driver as 'postgresql' | 'mysql',
-        item.database,
-        item.table
-      );
-      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(csv, 'utf8'));
-      void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
     }),
     vscode.commands.registerCommand('dbManager.exportSqlDump', async (item?: TableTreeItem) => {
-      if (!item) {
-        void vscode.window.showErrorMessage(t('Please run this command from a table item.'));
-        return;
-      }
-      const connection = await connectionManager.getConnection(item.connectionId);
-      if (!connection) {
-        void vscode.window.showErrorMessage(t('Connection not found.'));
-        return;
-      }
-      // Ask for the destination first so a cancelled dialog costs no queries.
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(`${item.table}_dump.sql`),
-        filters: { 'SQL Files': ['sql'] }
+      await runStreamingTableExport(item, {
+        defaultFileName: (table) => `${table}_dump.sql`,
+        filters: { 'SQL Files': ['sql'] },
+        exportToFile: (connection, tableItem, filePath, hooks) =>
+          exportService.exportTableToSqlDumpFile(
+            connection.id,
+            connection.driver as 'postgresql' | 'mysql',
+            tableItem.database,
+            tableItem.table,
+            filePath,
+            { schema: tableItem.schema },
+            hooks
+          )
       });
-      if (!saveUri) {
-        return;
-      }
-      const sqlDump = await exportService.exportTableToSqlDump(
-        connection.id,
-        connection.driver as 'postgresql' | 'mysql',
-        item.database,
-        item.table
-      );
-      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(sqlDump, 'utf8'));
-      void vscode.window.showInformationMessage(t('Export completed: {path}', { path: saveUri.fsPath }));
     }),
     vscode.commands.registerCommand('dbManager.importCsv', async (item?: TableTreeItem) => {
       if (!item) {
@@ -400,14 +479,48 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const fileBytes = await vscode.workspace.fs.readFile(fileUris[0]!);
       const csvText = Buffer.from(fileBytes).toString('utf8');
-      const importResult = await importService.importCsv(
-        connection.id,
-        connection.driver as 'postgresql' | 'mysql',
-        item.database,
-        item.table,
-        csvText
+
+      // TASK-SQL-10: progress notification with a cancellation token; the
+      // service checks isCancelled between parameterized INSERT batches.
+      const importResult = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: t('Importing CSV into {table}...', { table: item.table }),
+          cancellable: true
+        },
+        (progress, token) => {
+          let lastReported = 0;
+          return importService.importCsv(
+            connection.id,
+            connection.driver as 'postgresql' | 'mysql',
+            item.database,
+            item.table,
+            csvText,
+            undefined,
+            {
+              isCancelled: () => token.isCancellationRequested,
+              onBatch: (done, total) => {
+                const increment = total > 0 ? ((done - lastReported) / total) * 100 : 0;
+                lastReported = done;
+                progress.report({
+                  increment,
+                  message: t('{done} / {total} rows', { done, total })
+                });
+              }
+            },
+            { schema: item.schema }
+          );
+        }
       );
-      if (importResult.errors.length === 0) {
+
+      if (importResult.cancelled) {
+        void vscode.window.showWarningMessage(
+          t('Import cancelled: {count} of {total} rows were imported.', {
+            count: String(importResult.importedRows),
+            total: String(importResult.totalRows)
+          })
+        );
+      } else if (importResult.errors.length === 0) {
         void vscode.window.showInformationMessage(
           t('Import completed: {count} rows imported.', { count: String(importResult.importedRows) })
         );
@@ -490,44 +603,51 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   if (MCP_ENABLED) {
-    const bridgeServer = new BridgeServer({
-      services: {
-        connectionManager,
-        connectionService,
-        createDbClient,
-        redisClient,
-        slowQueryService,
-        schemaDiffService: diffService
-      },
-      hostApp: detectHostApp(vscode.env),
-      pluginVersion: String(context.extension?.packageJSON?.version ?? '0.0.0')
-    });
-
-    // Defer MCP startup so it does not compete with the first tree expansion
-    // and other activation-time I/O.
-    const mcpDelay = setTimeout(() => {
-      void bridgeServer.start().catch((err) => {
-        logger.error(`Failed to start MCP Bridge: ${err instanceof Error ? err.message : String(err)}`);
+    if (isMcpAutoStartEnabled()) {
+      const bridgeServer = new BridgeServer({
+        services: {
+          connectionManager,
+          connectionService,
+          createDbClient,
+          redisClient,
+          slowQueryService,
+          schemaDiffService: diffService,
+          dataExportService: exportService,
+          isWriteAllowed: () => isMcpWriteAllowed()
+        },
+        hostApp: detectHostApp(vscode.env),
+        pluginVersion: String(context.extension?.packageJSON?.version ?? '0.0.0')
       });
 
-      void syncPackagedHub(context).catch((err) => {
-        logger.error(`Failed to sync Hub bundle: ${err instanceof Error ? err.message : String(err)}`);
+      // Defer MCP startup so it does not compete with the first tree expansion
+      // and other activation-time I/O.
+      const mcpDelay = setTimeout(() => {
+        void bridgeServer.start().catch((err) => {
+          logger.error(`Failed to start MCP Bridge: ${err instanceof Error ? err.message : String(err)}`);
+        });
+
+        void syncPackagedHub(context).catch((err) => {
+          logger.error(`Failed to sync Hub bundle: ${err instanceof Error ? err.message : String(err)}`);
+        });
+
+        void ensureAtSeriesConfigForCurrentIde({
+          appName: vscode.env.appName,
+          appRoot: vscode.env.appRoot,
+          uriScheme: vscode.env.uriScheme
+        }).catch(() => {});
+      }, 3000);
+
+      context.subscriptions.push({
+        dispose: () => {
+          clearTimeout(mcpDelay);
+          void bridgeServer.stop();
+        }
       });
+    }
 
-      void ensureAtSeriesConfigForCurrentIde({
-        appName: vscode.env.appName,
-        appRoot: vscode.env.appRoot,
-        uriScheme: vscode.env.uriScheme
-      }).catch(() => {});
-    }, 3000);
-
-    context.subscriptions.push({
-      dispose: () => {
-        clearTimeout(mcpDelay);
-        void bridgeServer.stop();
-      }
-    });
-
+    // The install/uninstall commands stay registered even when
+    // atDatabase.mcp.autoStart is off, so the user can still manage the
+    // shared AT Series MCP configuration.
     context.subscriptions.push(
       vscode.commands.registerCommand('dbManager.installMcpConfig', async () => {
         try {

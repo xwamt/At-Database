@@ -28,6 +28,51 @@ export interface ConnectionFormState {
   testing: boolean;
   saving: boolean;
   testResult: { ok: boolean; message: string } | null;
+  errors: FieldError[];
+  /** Monotonic id of the in-flight connection test; stale results are ignored. */
+  testRequestId: number;
+}
+
+export interface FieldError {
+  field: string;
+  key: string;
+}
+
+/**
+ * Mirrors the zod rules in src/config/schema.ts so the form can reject bad
+ * input inline instead of surfacing zod's technical English messages.
+ */
+export function validateForm(state: ConnectionFormState): FieldError[] {
+  const errors: FieldError[] = [];
+  if (!state.label.trim()) {
+    errors.push({ field: 'label', key: 'connectionForm.validation.labelRequired' });
+  }
+  if (!state.host.trim()) {
+    errors.push({ field: 'host', key: 'connectionForm.validation.hostRequired' });
+  }
+  if (!Number.isInteger(state.port) || state.port < 1 || state.port > 65535) {
+    errors.push({ field: 'port', key: 'connectionForm.validation.portRange' });
+  }
+  if (state.driver !== 'redis') {
+    if (!state.database.trim()) {
+      errors.push({ field: 'database', key: 'connectionForm.validation.databaseRequired' });
+    }
+    if (!state.username.trim()) {
+      errors.push({ field: 'username', key: 'connectionForm.validation.usernameRequired' });
+    }
+  }
+  if (state.ssh.enabled) {
+    if (!state.ssh.host.trim()) {
+      errors.push({ field: 'sshHost', key: 'connectionForm.validation.sshHostRequired' });
+    }
+    if (!state.ssh.username.trim()) {
+      errors.push({ field: 'sshUsername', key: 'connectionForm.validation.sshUsernameRequired' });
+    }
+    if (state.ssh.auth === 'privateKey' && !state.ssh.privateKeyPath?.trim()) {
+      errors.push({ field: 'sshPrivateKeyPath', key: 'connectionForm.validation.privateKeyPathRequired' });
+    }
+  }
+  return errors;
 }
 
 const defaultsByDriver: Record<
@@ -78,7 +123,9 @@ function createDefaultState(): ConnectionFormState {
     sshPassphrase: '',
     testing: false,
     saving: false,
-    testResult: null
+    testResult: null,
+    errors: [],
+    testRequestId: 0
   };
 }
 
@@ -120,6 +167,8 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
     state.testing = false;
     state.saving = false;
     state.testResult = null;
+    state.errors = [];
+    state.testRequestId = 0;
   }
 
   function setDriver(driver: ConnectionDriver): void {
@@ -128,6 +177,22 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
     state.database = defaultsByDriver[driver].database;
     state.username = defaultsByDriver[driver].username;
     state.testResult = null;
+    state.errors = [];
+  }
+
+  function validate(): boolean {
+    state.errors = validateForm(state);
+    return state.errors.length === 0;
+  }
+
+  function clearFieldError(field: string): void {
+    if (state.errors.length > 0) {
+      state.errors = state.errors.filter((error) => error.field !== field);
+    }
+  }
+
+  function errorKeyFor(field: string): string | undefined {
+    return state.errors.find((error) => error.field === field)?.key;
   }
 
   function payload(): Record<string, unknown> {
@@ -163,6 +228,9 @@ export const useConnectionFormStore = defineStore('connection-form', () => {
     state,
     hydrate,
     setDriver,
-    payload
+    payload,
+    validate,
+    clearFieldError,
+    errorKeyFor
   };
 });

@@ -1,4 +1,4 @@
-import type { DbClient, DbConnectOptions, SqlStatement } from './DbClient';
+import type { DbClient, DbConnectOptions, SqlStatement, TableRelation } from './DbClient';
 import { runSqlTransaction } from './sqlTransaction';
 import type { Connection, Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { ensureSelectLimit } from './queryGuard';
@@ -121,21 +121,39 @@ export class MysqlClient implements DbClient {
     }
   }
 
-  async listTables(options: DbConnectOptions, database: string): Promise<string[]> {
+  /**
+   * MySQL has no schema layer distinct from the database; the stub keeps the
+   * DbClient interface total without issuing SQL.
+   */
+  async listSchemas(_options: DbConnectOptions, database: string): Promise<string[]> {
+    return [database];
+  }
+
+  async listTables(
+    options: DbConnectOptions,
+    database: string,
+    _schema?: string
+  ): Promise<TableRelation[]> {
     const session = await this.connect({
       ...options,
       config: { ...options.config, database }
     });
     try {
       const [rows] = await session.connection.query<RowDataPacket[]>(
-        `SELECT table_name
+        `SELECT table_name, table_type
          FROM information_schema.tables
          WHERE table_schema = ?
-           AND table_type = 'BASE TABLE'
+           AND table_type IN ('BASE TABLE', 'VIEW')
          ORDER BY table_name`,
         [database]
       );
-      return rows.map((row) => String(rowField(row, 'table_name')));
+      return rows.map((row) => ({
+        name: String(rowField(row, 'table_name')),
+        type:
+          String(rowField(row, 'table_type') ?? '').toUpperCase() === 'VIEW'
+            ? ('view' as const)
+            : ('table' as const)
+      }));
     } finally {
       await this.release(session);
     }
@@ -144,7 +162,8 @@ export class MysqlClient implements DbClient {
   async listColumns(
     options: DbConnectOptions,
     database: string,
-    table: string
+    table: string,
+    _schema?: string
   ): Promise<Array<{ name: string; dataType: string }>> {
     const session = await this.connect({
       ...options,
@@ -171,7 +190,8 @@ export class MysqlClient implements DbClient {
   async isView(
     options: DbConnectOptions,
     database: string,
-    table: string
+    table: string,
+    _schema?: string
   ): Promise<boolean> {
     const session = await this.connect({
       ...options,
@@ -196,7 +216,8 @@ export class MysqlClient implements DbClient {
   async getTableStructure(
     options: DbConnectOptions,
     database: string,
-    table: string
+    table: string,
+    _schema?: string
   ): Promise<TableStructure> {
     const session = await this.connect({
       ...options,
@@ -287,6 +308,108 @@ export class MysqlClient implements DbClient {
           : undefined,
         ddl: ddlText || undefined
       };
+    } finally {
+      await this.release(session);
+    }
+  }
+
+  /**
+   * Bulk variant used by Schema Diff: three information_schema queries for
+   * the whole database, issued on the driver session directly so the
+   * executeQuery guard's 1000-row cap never applies. Structures exclude
+   * `ddl` (SHOW CREATE TABLE stays per-table) and `tableDetails`.
+   */
+  async listTableStructures(
+    options: DbConnectOptions,
+    database: string,
+    _schema?: string
+  ): Promise<Map<string, TableStructure>> {
+    const session = await this.connect({
+      ...options,
+      config: { ...options.config, database }
+    });
+    try {
+      const [columnRows] = await session.connection.query<RowDataPacket[]>(
+        `SELECT table_name, column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = ?
+         ORDER BY table_name, ordinal_position`,
+        [database]
+      );
+      const [indexRows] = await session.connection.query<RowDataPacket[]>(
+        `SELECT table_name, index_name, non_unique, column_name
+         FROM information_schema.statistics
+         WHERE table_schema = ?
+         ORDER BY table_name, index_name, seq_in_index`,
+        [database]
+      );
+      const [foreignKeyRows] = await session.connection.query<RowDataPacket[]>(
+        `SELECT table_name, constraint_name, column_name, referenced_table_name, referenced_column_name
+         FROM information_schema.key_column_usage
+         WHERE table_schema = ?
+           AND referenced_table_name IS NOT NULL
+         ORDER BY table_name, constraint_name, ordinal_position`,
+        [database]
+      );
+
+      const structures = new Map<string, TableStructure>();
+      const ensure = (tableName: string): TableStructure => {
+        let structure = structures.get(tableName);
+        if (!structure) {
+          structure = { columns: [], indexes: [], foreignKeys: [], primaryKeyColumns: [] };
+          structures.set(tableName, structure);
+        }
+        return structure;
+      };
+
+      for (const row of columnRows ?? []) {
+        const tableName = String(rowField(row, 'table_name') ?? '');
+        if (!tableName) {
+          continue;
+        }
+        const defaultValue = rowField(row, 'column_default');
+        ensure(tableName).columns.push({
+          name: String(rowField(row, 'column_name')),
+          dataType: String(rowField(row, 'data_type')),
+          nullable: String(rowField(row, 'is_nullable')).toUpperCase() === 'YES',
+          defaultValue:
+            defaultValue === null || defaultValue === undefined ? undefined : String(defaultValue)
+        });
+      }
+
+      const indexRowsByTable = new Map<string, RowDataPacket[]>();
+      for (const row of indexRows ?? []) {
+        const tableName = String(rowField(row, 'table_name') ?? '');
+        if (!tableName) {
+          continue;
+        }
+        const bucket = indexRowsByTable.get(tableName) ?? [];
+        bucket.push(row);
+        indexRowsByTable.set(tableName, bucket);
+      }
+      for (const [tableName, rows] of indexRowsByTable) {
+        const structure = ensure(tableName);
+        structure.indexes = this.groupIndexes(rows);
+        structure.primaryKeyColumns = extractMysqlPrimaryKeyColumns(rows, (row, field) =>
+          rowField(row as RowDataPacket, field)
+        );
+      }
+
+      const fkRowsByTable = new Map<string, RowDataPacket[]>();
+      for (const row of foreignKeyRows ?? []) {
+        const tableName = String(rowField(row, 'table_name') ?? '');
+        if (!tableName) {
+          continue;
+        }
+        const bucket = fkRowsByTable.get(tableName) ?? [];
+        bucket.push(row);
+        fkRowsByTable.set(tableName, bucket);
+      }
+      for (const [tableName, rows] of fkRowsByTable) {
+        ensure(tableName).foreignKeys = this.groupForeignKeys(rows);
+      }
+
+      return structures;
     } finally {
       await this.release(session);
     }

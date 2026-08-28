@@ -6,6 +6,8 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DbxDataGrid from '../components/dbx/DbxDataGrid.vue';
+import { pickSqlToRun } from '../lib/dbx/pickSqlToRun';
+import { shouldAcceptResponse } from '../lib/dbx/staleResponse';
 import { useQueryWorkspaceStore, type SchemaContext } from '../stores/queryWorkspace';
 import { formatSqlText } from '../utils/sqlFormat';
 import { t } from '../i18n';
@@ -30,11 +32,17 @@ const props = defineProps<{
 const store = useQueryWorkspaceStore();
 const editorHost = ref<HTMLElement | null>(null);
 const selectedHistory = ref('');
-const confirmRequest = ref<{ requestId: string; sql: string; reason?: string } | null>(null);
+const confirmRequest = ref<{
+  requestId: string;
+  sql: string;
+  reason?: string;
+  findings?: Array<{ statement: string; reason: string }>;
+} | null>(null);
 let editorView: EditorView | null = null;
 const editableCompartment = new Compartment();
 const completionCompartment = new Compartment();
 let unsubscribeResult: (() => void) | null = null;
+let unsubscribeResults: (() => void) | null = null;
 let unsubscribePageResult: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
 let unsubscribeSchema: (() => void) | null = null;
@@ -51,8 +59,8 @@ const primaryKeyColumn = computed(() => {
 
 const historyNewestFirst = computed(() => [...store.history].reverse());
 
-// Monotonic request id; responses carrying a stale requestId are dropped.
-// Responses without a requestId are accepted for backwards compatibility.
+// Monotonic request id; responses carrying a stale requestId are dropped
+// (TASK-SQL-13). Responses without a requestId are accepted for compatibility.
 let queryRequestSeq = 0;
 let activeQueryRequestId = 0;
 
@@ -62,10 +70,21 @@ function nextQueryRequestId(): number {
 }
 
 function isStaleQueryResponse(requestId: unknown): boolean {
-  if (requestId === undefined || requestId === null) {
-    return false;
+  const incoming =
+    requestId === undefined || requestId === null ? undefined : String(requestId);
+  return !shouldAcceptResponse(String(activeQueryRequestId), incoming);
+}
+
+// Tracks whether the editor has a non-whitespace selection so the Run button
+// can switch to "Run Selection" (TASK-SQL-02).
+const hasRunnableSelection = ref(false);
+
+function currentSelectionText(): string {
+  if (!editorView) {
+    return '';
   }
-  return String(requestId) !== String(activeQueryRequestId);
+  const main = editorView.state.selection.main;
+  return main.empty ? '' : editorView.state.sliceDoc(main.from, main.to);
 }
 
 function buildSchemaCompletions(context: SchemaContext): Completion[] {
@@ -108,12 +127,18 @@ function replaceEditorSql(nextSql: string): void {
   });
 }
 
+// The SQL actually sent to the host on the last run; multi-statement history
+// entries should record what ran (a selection), not the whole document.
+let lastRunSql = '';
+
 function runQuery(): void {
   if (!editorView) {
     return;
   }
-  const sqlText = editorView.state.doc.toString();
-  store.setSql(sqlText);
+  const fullText = editorView.state.doc.toString();
+  const sqlText = pickSqlToRun(fullText, currentSelectionText());
+  lastRunSql = sqlText;
+  store.setSql(fullText);
   store.startRun();
   editableTable.value = inferTableName(sqlText);
   gridRef.value?.resetView();
@@ -140,12 +165,12 @@ function handleFetchPage(payload: {
 }
 
 function handleUpdateCell(payload: {
-  requestId: string;
+  requestId?: string;
   rowIndex: number;
-  table: string;
-  pk: Record<string, unknown>;
+  table?: string;
+  pk?: Record<string, unknown>;
   column: string;
-  value: string;
+  value: string | null;
 }): void {
   pendingCellEdits.set(payload.requestId, {
     rowIndex: payload.rowIndex,
@@ -160,6 +185,21 @@ function handleUpdateCell(payload: {
     pk: payload.pk,
     column: payload.column,
     value: payload.value
+  });
+}
+
+/** Forwards a grid export request to the host (TASK-SQL-06). */
+function handleExportResults(payload: { format: 'csv' | 'json' }): void {
+  const current = store.result;
+  if (!current || current.rows.length === 0) {
+    return;
+  }
+  props.vscode.postMessage({
+    type: 'exportResults',
+    panelId: store.panelId,
+    format: payload.format,
+    columns: current.columns.map((column) => column.name),
+    rows: current.rows
   });
 }
 
@@ -224,6 +264,11 @@ function attachEditor(): void {
           if (update.docChanged) {
             store.setSql(update.state.doc.toString());
           }
+          if (update.selectionSet || update.docChanged) {
+            const main = update.state.selection.main;
+            hasRunnableSelection.value =
+              !main.empty && update.state.sliceDoc(main.from, main.to).trim().length > 0;
+          }
         })
       ]
     }),
@@ -253,7 +298,23 @@ onMounted(() => {
       panelId: message.panelId,
       result: message.result as Parameters<typeof store.applyQueryResult>[0]['result']
     });
-    store.pushHistory(store.sql);
+    store.pushHistory(lastRunSql || store.sql);
+  });
+
+  // Multi-statement runs reply with one entry per statement (TASK-SQL-03).
+  unsubscribeResults = props.bridge.on('queryResults', (payload) => {
+    const message = payload as { panelId?: string; requestId?: unknown; entries?: unknown };
+    if (!message.panelId || !Array.isArray(message.entries) || isStaleQueryResponse(message.requestId)) {
+      return;
+    }
+    const { ok, failed } = store.applyQueryResults({
+      panelId: message.panelId,
+      entries: message.entries as Parameters<typeof store.applyQueryResults>[0]['entries']
+    });
+    if (message.panelId === store.panelId) {
+      store.statusText = t('queryWorkspace.multiStatementStatus', { ok, failed });
+      store.pushHistory(lastRunSql || store.sql);
+    }
   });
 
   unsubscribePageResult = props.bridge.on('pageResult', (payload) => {
@@ -299,16 +360,27 @@ onMounted(() => {
       requestId?: string;
       sql?: string;
       reason?: string;
+      findings?: Array<{ statement?: unknown; reason?: unknown }>;
     };
     if (!message.panelId || message.panelId !== store.panelId || !message.requestId) {
       return;
     }
     store.running = false;
     store.statusText = t('queryWorkspace.confirmationRequired');
+    // TASK-SQL-05: show every flagged statement with its reason.
+    const findings = Array.isArray(message.findings)
+      ? message.findings
+          .filter((finding) => finding && typeof finding === 'object')
+          .map((finding) => ({
+            statement: String(finding.statement ?? ''),
+            reason: String(finding.reason ?? '')
+          }))
+      : undefined;
     confirmRequest.value = {
       requestId: message.requestId,
       sql: String(message.sql ?? ''),
-      reason: message.reason
+      reason: message.reason,
+      findings: findings && findings.length > 0 ? findings : undefined
     };
   });
 
@@ -395,6 +467,7 @@ onBeforeUnmount(() => {
     flushPersistedState();
   }
   unsubscribeResult?.();
+  unsubscribeResults?.();
   unsubscribePageResult?.();
   unsubscribeError?.();
   unsubscribeSchema?.();
@@ -415,7 +488,13 @@ function inferTableName(sql: string): string {
   <main class="workspace-root dbx-surface">
     <header class="workspace-toolbar dbx-border">
       <button class="dbx-button primary" :disabled="store.running" @click="runQuery">
-        {{ store.running ? t('queryWorkspace.running') : t('queryWorkspace.run') }}
+        {{
+          store.running
+            ? t('queryWorkspace.running')
+            : hasRunnableSelection
+              ? t('queryWorkspace.runSelection')
+              : t('queryWorkspace.run')
+        }}
       </button>
       <button class="dbx-button" :disabled="store.running" @click="formatSql">
         {{ t('queryWorkspace.format') }}
@@ -435,25 +514,47 @@ function inferTableName(sql: string): string {
     </section>
 
     <section class="workspace-grid">
+      <nav v-if="store.resultTabs.length > 1" class="result-tabs">
+        <button
+          v-for="(tab, index) in store.resultTabs"
+          :key="index"
+          type="button"
+          class="result-tab"
+          :class="{ active: index === store.activeTabIndex, error: tab.error !== undefined }"
+          :title="tab.statement"
+          @click="store.setActiveTab(index)"
+        >
+          <span class="result-tab-index">{{ index + 1 }}</span>
+          <span class="result-tab-label">{{ tab.statement.slice(0, 40) || `#${index + 1}` }}</span>
+        </button>
+      </nav>
       <DbxDataGrid
         ref="gridRef"
         :result="store.result"
         :loading="store.running"
-        :error-message="store.errorMessage"
+        :error-message="store.errorMessage || store.activeTabError"
         :editable="false"
         edit-mode="none"
         :table-name="editableTable"
         :primary-key-columns="primaryKeyColumn ? [primaryKeyColumn] : []"
         context="results"
+        :paginated="store.resultTabs.length <= 1"
         @fetch-page="handleFetchPage"
         @update-cell="handleUpdateCell"
+        @export-results="handleExportResults"
       />
     </section>
     <section v-if="confirmRequest" class="confirm-overlay">
       <div class="confirm-modal dbx-border">
         <h2>{{ t('queryWorkspace.safetyTitle') }}</h2>
         <p>{{ confirmRequest.reason ?? t('queryWorkspace.confirmDesc') }}</p>
-        <pre class="confirm-sql">{{ confirmRequest.sql }}</pre>
+        <ul v-if="confirmRequest.findings" class="confirm-findings">
+          <li v-for="(finding, index) in confirmRequest.findings" :key="index">
+            <span class="confirm-finding-reason">{{ finding.reason }}</span>
+            <code class="confirm-finding-sql">{{ finding.statement }}</code>
+          </li>
+        </ul>
+        <pre v-else class="confirm-sql">{{ confirmRequest.sql }}</pre>
         <div class="confirm-actions">
           <button class="dbx-button" @click="replyDestructiveConfirmation(false)">
             {{ t('queryWorkspace.cancel') }}
@@ -505,6 +606,90 @@ function inferTableName(sql: string): string {
 
 .workspace-grid {
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-grid > :last-child {
+  flex: 1;
+  min-height: 0;
+}
+
+.result-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 8px 0;
+  border-bottom: 1px solid var(--atdb-border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.result-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  border: 1px solid var(--atdb-border);
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--atdb-fg);
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.result-tab.active {
+  background: var(--atdb-input-bg);
+  opacity: 1;
+  font-weight: 600;
+}
+
+.result-tab.error {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.result-tab-index {
+  font-weight: 700;
+  opacity: 0.7;
+}
+
+.result-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
+}
+
+.confirm-findings {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: grid;
+  gap: 6px;
+  max-height: 30vh;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.confirm-findings li {
+  display: grid;
+  gap: 2px;
+}
+
+.confirm-finding-reason {
+  font-weight: 600;
+}
+
+.confirm-finding-sql {
+  border: 1px solid var(--atdb-border);
+  border-radius: 4px;
+  background: var(--atdb-input-bg);
+  color: var(--atdb-input-fg);
+  padding: 4px 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--vscode-editor-font-family, var(--vscode-font-family, monospace));
 }
 
 .confirm-overlay {

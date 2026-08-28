@@ -106,4 +106,112 @@ describe('queryWorkspace store', () => {
     expect(store.result).toBe(payloadResult);
     expect(store.result?.rows[0]).toBe(payloadResult.rows[0]);
   });
+
+  it('keeps the single-result compatibility path as one tab', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-single', initialSql: 'SELECT 1' });
+
+    store.applyQueryResult({
+      panelId: 'panel-single',
+      result: { columns: [], rows: [], rowCount: 0, truncated: false }
+    });
+
+    expect(store.resultTabs).toHaveLength(1);
+    expect(store.activeTabIndex).toBe(0);
+  });
+
+  it('fills one tab per statement from applyQueryResults', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-multi', initialSql: 'SELECT 1; SELECT 2' });
+    store.startRun();
+
+    const counts = store.applyQueryResults({
+      panelId: 'panel-multi',
+      entries: [
+        {
+          statement: 'SELECT 1',
+          result: { columns: [{ name: 'a', dataType: 'int4' }], rows: [{ a: 1 }], rowCount: 1, truncated: false }
+        },
+        { statement: 'SELECT bad', error: 'syntax error' }
+      ]
+    });
+
+    expect(counts).toEqual({ ok: 1, failed: 1 });
+    expect(store.running).toBe(false);
+    expect(store.resultTabs).toHaveLength(2);
+    expect(store.activeTabIndex).toBe(0);
+    expect(store.result?.rowCount).toBe(1);
+    expect(store.resultTabs[1]?.error).toBe('syntax error');
+    expect(store.resultTabs[1]?.result).toBeNull();
+  });
+
+  it('exposes the active tab error and switches with setActiveTab', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-tabs', initialSql: 'SELECT 1' });
+    store.applyQueryResults({
+      panelId: 'panel-tabs',
+      entries: [
+        { statement: 'SELECT 1', result: { columns: [], rows: [], rowCount: 0, truncated: false } },
+        { statement: 'SELECT bad', error: 'boom' }
+      ]
+    });
+
+    expect(store.activeTabError).toBe('');
+    store.setActiveTab(1);
+    expect(store.activeTabError).toBe('boom');
+    expect(store.result).toBeNull();
+  });
+
+  it('clamps setActiveTab to the tab range', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-clamp', initialSql: 'SELECT 1' });
+    store.applyQueryResults({
+      panelId: 'panel-clamp',
+      entries: [
+        { statement: 'SELECT 1', result: { columns: [], rows: [], rowCount: 0, truncated: false } },
+        { statement: 'SELECT 2', result: { columns: [], rows: [], rowCount: 0, truncated: false } }
+      ]
+    });
+
+    store.setActiveTab(99);
+    expect(store.activeTabIndex).toBe(1);
+    store.setActiveTab(-5);
+    expect(store.activeTabIndex).toBe(0);
+  });
+
+  it('ignores applyQueryResults for other panels', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-mine', initialSql: 'SELECT 1' });
+
+    store.applyQueryResults({
+      panelId: 'panel-other',
+      entries: [{ statement: 'SELECT 1', error: 'x' }]
+    });
+
+    expect(store.resultTabs).toHaveLength(0);
+  });
+
+  it('supports writing store.result for optimistic cell updates', () => {
+    const store = useQueryWorkspaceStore();
+    store.initialize({ panelId: 'panel-write', initialSql: 'SELECT 1' });
+    store.applyQueryResult({
+      panelId: 'panel-write',
+      result: {
+        columns: [{ name: 'n', dataType: 'int4' }],
+        rows: [{ n: 1 }],
+        rowCount: 1,
+        truncated: false
+      }
+    });
+
+    store.result = {
+      columns: [{ name: 'n', dataType: 'int4' }],
+      rows: [{ n: 42 }],
+      rowCount: 1,
+      truncated: false
+    };
+
+    expect(store.result?.rows[0]).toEqual({ n: 42 });
+    expect(store.resultTabs).toHaveLength(1);
+  });
 });

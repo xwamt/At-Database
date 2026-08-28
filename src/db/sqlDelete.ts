@@ -1,5 +1,5 @@
 import type { SupportedDriver } from './DbClient';
-import { placeholder, quoteIdentifier } from './sqlIdentifiers';
+import { placeholder, quoteIdentifier, quoteQualifiedName } from './sqlIdentifiers';
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -8,6 +8,7 @@ export interface BuildDeleteRowStatementInput {
   table: string;
   pk: Record<string, unknown>;
   allowedColumns: string[];
+  schema?: string;
 }
 
 export interface DeleteRowStatement {
@@ -33,7 +34,7 @@ export function buildDeleteRowStatement(input: BuildDeleteRowStatementInput): De
     return `${quoteIdentifier(input.driver, normalizedPk)} = ${placeholder(input.driver, index + 1)}`;
   });
 
-  const sql = `DELETE FROM ${quoteIdentifier(input.driver, tableName)} WHERE ${whereParts.join(' AND ')}`;
+  const sql = `DELETE FROM ${quoteQualifiedName(input.driver, tableName, input.schema)} WHERE ${whereParts.join(' AND ')}`;
   const params = pkEntries.map(([, pkValue]) => pkValue);
   return { sql, params };
 }

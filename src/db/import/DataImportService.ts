@@ -1,11 +1,29 @@
 import type { DbClient, SupportedDriver } from '../DbClient';
 import type { ConnectionService } from '../ConnectionService';
-import { quoteIdentifier } from '../sqlIdentifiers';
+import { placeholder, quoteIdentifier, quoteQualifiedName } from '../sqlIdentifiers';
 
 export interface ImportResult {
   totalRows: number;
   importedRows: number;
+  /** True when the caller's isCancelled hook stopped the import early. */
+  cancelled: boolean;
+  /** `row` is the 1-based line number in the CSV file (line 1 is the header). */
   errors: Array<{ row: number; error: string }>;
+}
+
+export interface ImportProgressHooks {
+  onBatch?(done: number, total: number): void;
+  isCancelled?(): boolean;
+}
+
+export interface ImportCsvOptions {
+  /**
+   * CSV cannot distinguish `''` from NULL; by default empty cells import as
+   * NULL. Set to false to import them as empty strings instead.
+   */
+  emptyStringAsNull?: boolean;
+  /** Target schema for schema-qualified inserts (PostgreSQL only). */
+  schema?: string;
 }
 
 export class DataImportService {
@@ -82,11 +100,15 @@ export class DataImportService {
   }
 
   /**
-   * Imports CSV content into a target SQL table.
+   * Imports CSV content into a target SQL table with parameterized batch
+   * INSERTs -- the driver binds every cell value, so quotes, backslashes and
+   * NUL bytes survive untouched on both PostgreSQL and MySQL.
    *
    * Each batch is inserted with `executeUpdate` (no result-set/COUNT
    * round-trip); failing batches are recorded in `errors` while later batches
-   * continue. The insert loop yields the event loop roughly every 5000 rows.
+   * continue. `hooks.isCancelled` is checked before every batch and
+   * `hooks.onBatch(done, total)` fires after every batch. The insert loop
+   * yields the event loop roughly every 5000 rows.
    */
   async importCsv(
     connectionId: string,
@@ -94,50 +116,62 @@ export class DataImportService {
     database: string,
     table: string,
     csvContent: string,
-    batchSize = 500
+    batchSize = 500,
+    hooks: ImportProgressHooks = {},
+    options: ImportCsvOptions = {}
   ): Promise<ImportResult> {
+    const { emptyStringAsNull = true } = options;
     const { headers, rows } = this.parseCsv(csvContent);
     if (headers.length === 0 || rows.length === 0) {
-      return { totalRows: 0, importedRows: 0, errors: [] };
+      return { totalRows: 0, importedRows: 0, cancelled: false, errors: [] };
     }
 
     const client = this.getClient(driver);
-    const quotedTable = quoteIdentifier(driver, table);
+    const quotedTable = quoteQualifiedName(driver, table, options.schema);
     const quotedCols = headers.map((col) => quoteIdentifier(driver, col)).join(', ');
 
     const result: ImportResult = {
       totalRows: rows.length,
       importedRows: 0,
+      cancelled: false,
       errors: []
     };
 
     await this.connectionService.withSql(connectionId, async (connectOptions) => {
       let rowsSinceYield = 0;
       for (let i = 0; i < rows.length; i += batchSize) {
+        if (hooks.isCancelled?.()) {
+          result.cancelled = true;
+          break;
+        }
+
         const chunk = rows.slice(i, i + batchSize);
+        const params: unknown[] = [];
         const valueClauses = chunk.map((row) => {
-          const cells = headers.map((_, colIdx) => {
+          const marks = headers.map((_, colIdx) => {
             const rawVal = row[colIdx];
-            if (rawVal === undefined || rawVal === '') {
-              return 'NULL';
-            }
-            const escaped = rawVal.replace(/'/g, "''");
-            return `'${escaped}'`;
+            const isEmpty = rawVal === undefined || rawVal === '';
+            params.push(isEmpty && emptyStringAsNull ? null : rawVal ?? '');
+            return placeholder(driver, params.length);
           });
-          return `(${cells.join(', ')})`;
+          return `(${marks.join(', ')})`;
         });
 
-        const sql = `INSERT INTO ${quotedTable} (${quotedCols}) VALUES\n  ${valueClauses.join(',\n  ')};`;
+        const sql = `INSERT INTO ${quotedTable} (${quotedCols}) VALUES\n  ${valueClauses.join(',\n  ')}`;
 
         try {
-          await client.executeUpdate(connectOptions, sql, []);
+          await client.executeUpdate(connectOptions, sql, params);
           result.importedRows += chunk.length;
         } catch (err) {
           result.errors.push({
-            row: i + 1,
+            // +2: convert the 0-based data-row index into the 1-based file
+            // line number, accounting for the header line.
+            row: i + 2,
             error: err instanceof Error ? err.message : String(err)
           });
         }
+
+        hooks.onBatch?.(result.importedRows, result.totalRows);
 
         rowsSinceYield += chunk.length;
         if (rowsSinceYield >= 5000) {
@@ -145,10 +179,8 @@ export class DataImportService {
           await new Promise((r) => setImmediate(r));
         }
       }
-    },
-    { database }
-  );
+    }, { database });
 
-  return result;
-}
+    return result;
+  }
 }

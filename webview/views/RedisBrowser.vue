@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.vue';
 import RedisKeyTreeNodeItem from '../components/redis/RedisKeyTreeNodeItem.vue';
 import {
+  diffHashFields,
   useRedisBrowserStore,
-  type RedisKeyDetailState,
   type RedisValueType,
   type RedisPubSubMessagePayload,
   type RedisSlowLogItem,
@@ -47,6 +47,27 @@ const xaddFields = ref<Array<{ field: string; value: string }>>([{ field: '', va
 const xaddMaxlen = ref<number | ''>('');
 const xaddApproximate = ref(true);
 
+// Element mutation modal state (list/set/zset/stream writes)
+type MutateOp = 'push' | 'lset' | 'lremIndex' | 'sadd' | 'srem' | 'zadd' | 'zrem' | 'xdel';
+const showMutateModal = ref(false);
+const mutateOp = ref<MutateOp>('push');
+const mutateText = ref('');
+const mutateIndex = ref('');
+const mutateMember = ref('');
+const mutateScore = ref('0');
+const listPushHead = ref(false);
+
+// Create-key modal state
+const showCreateModal = ref(false);
+const createKeyName = ref('');
+const createKeyType = ref<RedisValueType>('string');
+const createStringValue = ref('');
+const createFields = ref<Array<{ field: string; value: string }>>([{ field: '', value: '' }]);
+const createElementsText = ref('');
+const createZsetEntries = ref<Array<{ member: string; score: string }>>([{ member: '', score: '0' }]);
+const createTtl = ref('');
+const REDIS_KEY_TYPES: RedisValueType[] = ['string', 'hash', 'list', 'set', 'zset', 'stream'];
+
 // Pub/Sub state
 const newSubscribeChannel = ref('');
 const newSubscribePattern = ref('');
@@ -64,6 +85,7 @@ const cliOutputContainer = ref<HTMLElement | null>(null);
 
 let unsubscribeScan: (() => void) | null = null;
 let unsubscribeDetail: (() => void) | null = null;
+let unsubscribeKeyDeleted: (() => void) | null = null;
 let unsubscribeDatabases: (() => void) | null = null;
 let unsubscribeNavigate: (() => void) | null = null;
 let unsubscribeError: (() => void) | null = null;
@@ -160,7 +182,27 @@ const canEdit = computed(
     store.detail?.display !== 'base64' &&
     (store.detail?.keyType === 'string' || store.detail?.keyType === 'hash')
 );
+// `truncated` strictly means "a single value exceeded the 256KB cap"; unloaded
+// collection pages are reported separately through nextCursor/elementCount.
 const showTruncatedWarning = computed(() => Boolean(store.detail?.truncated));
+const isCollectionDetail = computed(
+  () => store.detail !== null && store.detail.keyType !== 'string'
+);
+const hasMoreElements = computed(
+  () => isCollectionDetail.value && store.detail?.nextCursor != null
+);
+const loadedElementsCount = computed(() => {
+  const detail = store.detail;
+  if (!detail) {
+    return 0;
+  }
+  if (detail.keyType === 'hash') {
+    return typeof detail.value === 'object' && detail.value !== null
+      ? Object.keys(detail.value as Record<string, string>).length
+      : 0;
+  }
+  return Array.isArray(detail.value) ? detail.value.length : 0;
+});
 const isBinaryString = computed(
   () => store.detail?.keyType === 'string' && store.detail.display === 'base64'
 );
@@ -309,6 +351,36 @@ function reloadCurrentKey(): void {
   }
 }
 
+function loadMoreElements(): void {
+  const detail = store.detail;
+  if (!detail || detail.nextCursor == null) {
+    return;
+  }
+  store.loading = true;
+  props.vscode.postMessage({
+    type: 'redisGet',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    database: store.currentDb,
+    key: detail.key,
+    cursor: detail.nextCursor
+  });
+}
+
+function persistKey(): void {
+  const detail = store.detail;
+  if (!detail) {
+    return;
+  }
+  props.vscode.postMessage({
+    type: 'redisPersist',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    database: store.currentDb,
+    key: detail.key
+  });
+}
+
 function onDatabaseChange(event: Event): void {
   const select = event.target as HTMLSelectElement;
   store.setDatabase(select.value);
@@ -322,14 +394,25 @@ function saveValue(): void {
     return;
   }
 
-  const payloadValue =
-    detail.keyType === 'hash'
-      ? Object.fromEntries(
-          editHashFields.value
-            .filter((item) => item.field.trim() !== '')
-            .map((item) => [item.field, item.value])
-        )
-      : editStringValue.value;
+  if (detail.keyType === 'hash') {
+    // Diff against the loaded snapshot so removed rows are HDELed (RD-03).
+    const snapshot =
+      typeof detail.value === 'object' && detail.value !== null
+        ? (detail.value as Record<string, string>)
+        : {};
+    const { value, delFields } = diffHashFields(snapshot, editHashFields.value);
+    props.vscode.postMessage({
+      type: 'redisSet',
+      panelId: props.panelId,
+      connectionId: props.connectionId,
+      database: store.currentDb,
+      key: detail.key,
+      keyType: detail.keyType,
+      value,
+      delFields
+    });
+    return;
+  }
 
   props.vscode.postMessage({
     type: 'redisSet',
@@ -338,7 +421,7 @@ function saveValue(): void {
     database: store.currentDb,
     key: detail.key,
     keyType: detail.keyType,
-    value: payloadValue
+    value: editStringValue.value
   });
 }
 
@@ -371,6 +454,9 @@ function deleteCurrentKey(): void {
     return;
   }
 
+  // No optimistic removal: the extension shows the confirm dialog and answers
+  // with redisKeyDeleted only after the DEL actually ran, so cancelling keeps
+  // the key in the list.
   props.vscode.postMessage({
     type: 'redisDelete',
     panelId: props.panelId,
@@ -378,7 +464,6 @@ function deleteCurrentKey(): void {
     database: store.currentDb,
     key: detail.key
   });
-  store.removeKey(detail.key);
 }
 
 function onPatternSubmit(): void {
@@ -437,6 +522,177 @@ function submitXadd(): void {
   showXaddModal.value = false;
   xaddFields.value = [{ field: '', value: '' }];
   xaddEntryId.value = '*';
+}
+
+function splitLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+}
+
+const mutateModalTitle = computed(() => {
+  switch (mutateOp.value) {
+    case 'push':
+      return t('redisBrowser.addElements');
+    case 'lset':
+      return t('redisBrowser.editListElement');
+    case 'lremIndex':
+      return t('redisBrowser.removeListElement');
+    case 'sadd':
+      return t('redisBrowser.addMembers');
+    case 'srem':
+    case 'zrem':
+      return t('redisBrowser.removeMembers');
+    case 'zadd':
+      return t('redisBrowser.addZsetMember');
+    case 'xdel':
+      return t('redisBrowser.deleteStreamEntries');
+    default:
+      return '';
+  }
+});
+
+function openMutateModal(op: MutateOp): void {
+  mutateOp.value = op;
+  mutateText.value = '';
+  mutateIndex.value = '';
+  mutateMember.value = '';
+  mutateScore.value = '0';
+  listPushHead.value = false;
+  showMutateModal.value = true;
+}
+
+function submitMutate(): void {
+  const detail = store.detail;
+  if (!detail) {
+    return;
+  }
+
+  const base = {
+    type: 'redisMutate',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    database: store.currentDb,
+    key: detail.key
+  };
+
+  let payload: Record<string, unknown> | null = null;
+  switch (mutateOp.value) {
+    case 'push': {
+      const values = splitLines(mutateText.value);
+      if (values.length > 0) {
+        payload = { op: listPushHead.value ? 'lpush' : 'rpush', values };
+      }
+      break;
+    }
+    case 'lset': {
+      const index = Number(mutateIndex.value);
+      if (Number.isInteger(index)) {
+        payload = { op: 'lset', index, value: mutateText.value };
+      }
+      break;
+    }
+    case 'lremIndex': {
+      const index = Number(mutateIndex.value);
+      if (Number.isInteger(index)) {
+        payload = { op: 'lremIndex', index };
+      }
+      break;
+    }
+    case 'sadd':
+    case 'srem':
+    case 'zrem': {
+      const members = splitLines(mutateText.value);
+      if (members.length > 0) {
+        payload = { op: mutateOp.value, members };
+      }
+      break;
+    }
+    case 'zadd': {
+      const member = mutateMember.value;
+      const score = Number(mutateScore.value);
+      if (member !== '' && Number.isFinite(score)) {
+        payload = { op: 'zadd', entries: [{ member, score }] };
+      }
+      break;
+    }
+    case 'xdel': {
+      const entryIds = splitLines(mutateText.value);
+      if (entryIds.length > 0) {
+        payload = { op: 'xdel', entryIds };
+      }
+      break;
+    }
+  }
+
+  if (!payload) {
+    return;
+  }
+  props.vscode.postMessage({ ...base, ...payload });
+  showMutateModal.value = false;
+}
+
+function openCreateModal(): void {
+  createKeyName.value = '';
+  createKeyType.value = 'string';
+  createStringValue.value = '';
+  createFields.value = [{ field: '', value: '' }];
+  createElementsText.value = '';
+  createZsetEntries.value = [{ member: '', score: '0' }];
+  createTtl.value = '';
+  showCreateModal.value = true;
+}
+
+function submitCreateKey(): void {
+  const key = createKeyName.value.trim();
+  if (!key) {
+    return;
+  }
+  const keyType = createKeyType.value;
+
+  let value: unknown;
+  if (keyType === 'string') {
+    value = createStringValue.value;
+  } else if (keyType === 'hash' || keyType === 'stream') {
+    const record: Record<string, string> = {};
+    for (const item of createFields.value) {
+      if (item.field.trim() !== '') {
+        record[item.field.trim()] = item.value;
+      }
+    }
+    if (Object.keys(record).length === 0) {
+      return;
+    }
+    value = record;
+  } else if (keyType === 'list' || keyType === 'set') {
+    const elements = splitLines(createElementsText.value);
+    if (elements.length === 0) {
+      return;
+    }
+    value = elements;
+  } else {
+    const entries = createZsetEntries.value
+      .filter((entry) => entry.member.trim() !== '')
+      .map((entry) => ({ member: entry.member, score: Number(entry.score) || 0 }));
+    if (entries.length === 0) {
+      return;
+    }
+    value = entries;
+  }
+
+  const ttl = Number(createTtl.value);
+  props.vscode.postMessage({
+    type: 'redisCreateKey',
+    panelId: props.panelId,
+    connectionId: props.connectionId,
+    database: store.currentDb,
+    key,
+    keyType,
+    value,
+    ttl: Number.isFinite(ttl) && ttl > 0 ? ttl : undefined
+  });
+  showCreateModal.value = false;
 }
 
 function subscribeChannel(): void {
@@ -632,6 +888,9 @@ onMounted(() => {
       truncated?: boolean;
       display?: 'text' | 'base64';
       byteLength?: number;
+      nextCursor?: string | null;
+      elementCount?: number;
+      appended?: boolean;
     };
     if (!message.panelId || !message.key || !message.keyType) {
       return;
@@ -644,8 +903,19 @@ onMounted(() => {
       ttl: Number(message.ttl ?? -1),
       truncated: Boolean(message.truncated),
       display: message.display,
-      byteLength: message.byteLength
+      byteLength: message.byteLength,
+      nextCursor: message.nextCursor ?? null,
+      elementCount: message.elementCount,
+      appended: Boolean(message.appended)
     });
+  });
+
+  unsubscribeKeyDeleted = props.bridge.on('redisKeyDeleted', (payload) => {
+    const message = payload as { panelId?: string; key?: string };
+    if (!message.panelId || message.panelId !== props.panelId || !message.key) {
+      return;
+    }
+    store.removeKey(message.key);
   });
 
   unsubscribePubSubMessage = props.bridge.on('redisPubSubMessage', (payload) => {
@@ -719,6 +989,7 @@ onMounted(() => {
       result?: string;
       durationMs?: number;
       isError?: boolean;
+      cancelled?: boolean;
     };
     if (!message.panelId || message.panelId !== props.panelId || !message.command) {
       return;
@@ -729,6 +1000,7 @@ onMounted(() => {
       result: message.result ?? '',
       durationMs: message.durationMs,
       isError: Boolean(message.isError),
+      cancelled: Boolean(message.cancelled),
       timestamp: Date.now()
     });
     setTimeout(() => {
@@ -748,6 +1020,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribeScan?.();
   unsubscribeDetail?.();
+  unsubscribeKeyDeleted?.();
   unsubscribeDatabases?.();
   unsubscribeNavigate?.();
   unsubscribeError?.();
@@ -835,69 +1108,214 @@ watch(
 
     <!-- Key Browser Mode -->
     <template v-if="store.activeTab === 'browser'">
-      <section class="detail-panel">
-        <header v-if="store.detail" class="detail-toolbar dbx-border">
-          <span class="detail-type-badge">{{ store.detail.keyType }}</span>
-          <span class="detail-key-title">{{ store.detail.key }}</span>
-          <span class="detail-ttl-label">{{ t('TTL') }}: {{ ttlDisplay }}</span>
-
-          <form class="ttl-inline" @submit.prevent="applyTtl">
-            <input
-              v-model="editTtlSeconds"
-              type="number"
-              min="0"
-              placeholder="TTL (s)"
-              class="ttl-input"
-            />
-            <button type="submit" class="dbx-button">{{ t('Set') }}</button>
-          </form>
-
-          <button
-            v-if="store.detail.keyType === 'stream'"
-            class="dbx-button primary"
-            type="button"
-            @click="showXaddModal = true"
-          >
-            {{ t('Append Stream Entry (XADD)') }}
-          </button>
-
-          <button
-            v-if="canEdit"
-            class="dbx-button primary"
-            type="button"
-            @click="saveValue"
-          >
-            {{ t('redisBrowser.save') }}
-          </button>
-
-          <button class="dbx-button destructive" type="button" @click="deleteCurrentKey">
-            {{ t('redisBrowser.deleteKey') }}
-          </button>
-        </header>
-
-        <p v-if="showTruncatedWarning" class="truncated-warning">
-          {{ t('Value truncated at 256KB threshold.') }}
-        </p>
-
-        <DbxDataGrid
-          v-if="usesDataGrid && gridResult"
-          class="redis-value-grid"
-          :result="gridResult"
-          :editable="gridEditable"
-          context="results"
-          @reload="reloadCurrentKey"
-        />
-
-        <textarea
-          v-else-if="store.detail?.keyType === 'string'"
-          v-model="editStringValue"
-          class="value-textarea"
-        ></textarea>
-
-        <div v-else-if="!store.detail" class="detail-empty-placeholder">
-          <div class="empty-icon">🔑</div>
-          <p class="empty-text">{{ t('redisBrowser.selectKey') }}</p>
+      <header class="redis-header dbx-border">
+        <div class="db-switcher">
+          <span class="db-label">DB</span>
+          <select class="db-select" :value="store.currentDb" @change="onDatabaseChange">
+            <template v-if="store.databases.length > 0">
+              <option v-for="db in store.databases" :key="db.index" :value="String(db.index)">
+                {{ db.name }} ({{ db.keysCount }})
+              </option>
+            </template>
+            <option v-else :value="store.currentDb">db{{ store.currentDb }}</option>
+          </select>
         </div>
+
+        <form class="pattern-inline" @submit.prevent="onPatternSubmit">
+          <input
+            v-model="patternInput"
+            type="text"
+            class="pattern-input"
+            :placeholder="t('redisBrowser.searchPlaceholder')"
+          />
+          <button type="submit" class="dbx-button">{{ t('redisBrowser.refresh') }}</button>
+        </form>
+
+        <button class="dbx-button primary" type="button" @click="openCreateModal">
+          + {{ t('redisBrowser.newKey') }}
+        </button>
+
+        <div class="view-mode-toggle">
+          <button
+            class="view-mode-btn"
+            :class="{ active: store.viewMode === 'tree' }"
+            type="button"
+            @click="store.viewMode = 'tree'"
+          >
+            {{ t('redisBrowser.treeView') }}
+          </button>
+          <button
+            class="view-mode-btn"
+            :class="{ active: store.viewMode === 'flat' }"
+            type="button"
+            @click="store.viewMode = 'flat'"
+          >
+            {{ t('redisBrowser.flatView') }}
+          </button>
+        </div>
+      </header>
+
+      <section class="redis-split">
+        <aside class="keys-panel dbx-border">
+          <div class="keys-list">
+            <template v-if="store.viewMode === 'tree'">
+              <RedisKeyTreeNodeItem
+                v-for="node in store.keyTree"
+                :key="node.id"
+                :node="node"
+                :selected-key="store.selectedKey"
+                :expanded-folders="store.expandedFolders"
+                @select-key="selectKey"
+                @toggle-folder="store.toggleFolder"
+              />
+            </template>
+            <template v-else>
+              <button
+                v-for="key in store.keys"
+                :key="key"
+                class="key-item"
+                :class="{ selected: store.selectedKey === key }"
+                type="button"
+                @click="selectKey(key)"
+              >
+                {{ key }}
+              </button>
+            </template>
+            <p v-if="store.keys.length === 0 && !store.loading" class="keys-empty">
+              {{ t('redisBrowser.noKeysFound') }}
+            </p>
+          </div>
+          <div v-if="hasMoreKeys" class="keys-footer dbx-border">
+            <button class="dbx-button" type="button" :disabled="store.loading" @click="scanKeys(false)">
+              {{ store.loading ? t('redisBrowser.loading') : t('redisBrowser.loadMore') }}
+            </button>
+          </div>
+        </aside>
+
+        <section class="detail-panel">
+          <header v-if="store.detail" class="detail-toolbar dbx-border">
+            <span class="detail-type-badge">{{ store.detail.keyType }}</span>
+            <span class="detail-key-title">{{ store.detail.key }}</span>
+            <span class="detail-ttl-label">{{ t('redisBrowser.ttlLabel') }}: {{ ttlDisplay }}</span>
+
+            <form class="ttl-inline" @submit.prevent="applyTtl">
+              <input
+                v-model="editTtlSeconds"
+                type="number"
+                min="0"
+                placeholder="TTL (s)"
+                class="ttl-input"
+              />
+              <button type="submit" class="dbx-button">{{ t('redisBrowser.set') }}</button>
+            </form>
+
+            <button
+              v-if="store.detail.ttl > 0"
+              class="dbx-button"
+              type="button"
+              @click="persistKey"
+            >
+              {{ t('redisBrowser.persist') }}
+            </button>
+
+            <template v-if="store.detail.keyType === 'list'">
+              <button class="dbx-button primary" type="button" @click="openMutateModal('push')">
+                {{ t('redisBrowser.addElements') }}
+              </button>
+              <button class="dbx-button" type="button" @click="openMutateModal('lset')">
+                {{ t('redisBrowser.editListElement') }}
+              </button>
+              <button class="dbx-button destructive" type="button" @click="openMutateModal('lremIndex')">
+                {{ t('redisBrowser.removeListElement') }}
+              </button>
+            </template>
+
+            <template v-else-if="store.detail.keyType === 'set'">
+              <button class="dbx-button primary" type="button" @click="openMutateModal('sadd')">
+                {{ t('redisBrowser.addMembers') }}
+              </button>
+              <button class="dbx-button destructive" type="button" @click="openMutateModal('srem')">
+                {{ t('redisBrowser.removeMembers') }}
+              </button>
+            </template>
+
+            <template v-else-if="store.detail.keyType === 'zset'">
+              <button class="dbx-button primary" type="button" @click="openMutateModal('zadd')">
+                {{ t('redisBrowser.addZsetMember') }}
+              </button>
+              <button class="dbx-button destructive" type="button" @click="openMutateModal('zrem')">
+                {{ t('redisBrowser.removeMembers') }}
+              </button>
+            </template>
+
+            <template v-else-if="store.detail.keyType === 'stream'">
+              <button class="dbx-button primary" type="button" @click="showXaddModal = true">
+                {{ t('redisBrowser.appendStream') }}
+              </button>
+              <button class="dbx-button destructive" type="button" @click="openMutateModal('xdel')">
+                {{ t('redisBrowser.deleteStreamEntries') }}
+              </button>
+            </template>
+
+            <button
+              v-if="canEdit"
+              class="dbx-button primary"
+              type="button"
+              @click="saveValue"
+            >
+              {{ t('redisBrowser.save') }}
+            </button>
+
+            <button class="dbx-button destructive" type="button" @click="deleteCurrentKey">
+              {{ t('redisBrowser.deleteKey') }}
+            </button>
+          </header>
+
+          <p v-if="showTruncatedWarning" class="truncated-warning">
+            {{ t('redisBrowser.valueTruncated') }}
+          </p>
+
+          <DbxDataGrid
+            v-if="usesDataGrid && gridResult"
+            class="redis-value-grid"
+            :result="gridResult"
+            :editable="gridEditable"
+            context="results"
+            @reload="reloadCurrentKey"
+          />
+
+          <textarea
+            v-else-if="store.detail?.keyType === 'string'"
+            v-model="editStringValue"
+            class="value-textarea"
+          ></textarea>
+
+          <div v-else-if="!store.detail" class="detail-empty-placeholder">
+            <div class="empty-icon">🔑</div>
+            <p class="empty-text">{{ t('redisBrowser.selectKey') }}</p>
+          </div>
+
+          <footer
+            v-if="isCollectionDetail && store.detail?.elementCount !== undefined"
+            class="elements-bar dbx-border"
+          >
+            <span>
+              {{ t('redisBrowser.loadedElements', { loaded: loadedElementsCount, total: store.detail.elementCount }) }}
+            </span>
+            <button
+              v-if="hasMoreElements"
+              class="dbx-button"
+              type="button"
+              :disabled="store.loading"
+              @click="loadMoreElements"
+            >
+              {{ store.loading ? t('redisBrowser.loading') : t('redisBrowser.loadMoreElements') }}
+            </button>
+            <span v-if="hasMoreElements" class="elements-hint">
+              {{ t('redisBrowser.moreElements') }}
+            </span>
+          </footer>
+        </section>
       </section>
     </template>
 
@@ -911,11 +1329,11 @@ watch(
               v-model="newSubscribeChannel"
               type="text"
               class="pattern-input"
-              :placeholder="t('Channel (e.g. notifications)')"
+              :placeholder="t('redisBrowser.channelPlaceholder')"
               @keydown.enter.prevent="subscribeChannel"
             />
             <button class="dbx-button primary" type="button" @click="subscribeChannel">
-              {{ t('Subscribe') }}
+              {{ t('redisBrowser.subscribe') }}
             </button>
           </div>
           <div class="sub-form">
@@ -923,11 +1341,11 @@ watch(
               v-model="newSubscribePattern"
               type="text"
               class="pattern-input"
-              :placeholder="t('Pattern (e.g. user.*)')"
+              :placeholder="t('redisBrowser.patternPlaceholder')"
               @keydown.enter.prevent="subscribePattern"
             />
             <button class="dbx-button" type="button" @click="subscribePattern">
-              {{ t('PSubscribe') }}
+              {{ t('redisBrowser.psubscribe') }}
             </button>
           </div>
           <div class="header-spacer"></div>
@@ -937,13 +1355,13 @@ watch(
             :disabled="store.pubSubMessages.length === 0"
             @click="store.clearPubSubMessages()"
           >
-            {{ t('Clear Messages') }}
+            {{ t('redisBrowser.clearMessages') }}
           </button>
         </header>
 
         <!-- Active Subscriptions Tags -->
         <div class="sub-tags">
-          <span class="sub-tags-label">{{ t('Active Subscriptions') }}:</span>
+          <span class="sub-tags-label">{{ t('redisBrowser.activeSubscriptions') }}:</span>
           <span v-for="c in store.subscribedChannels" :key="c" class="sub-tag channel">
             {{ c }}
             <button class="tag-close" @click="unsubscribeChannel(c)">&times;</button>
@@ -953,7 +1371,7 @@ watch(
             <button class="tag-close" @click="unsubscribePattern(p)">&times;</button>
           </span>
           <span v-if="!store.subscribedChannels.length && !store.subscribedPatterns.length" class="sub-empty">
-            {{ t('No active subscriptions. Enter channel above to listen.') }}
+            {{ t('redisBrowser.noActiveSubscriptions') }}
           </span>
         </div>
 
@@ -962,10 +1380,10 @@ watch(
           <table class="pubsub-table">
             <thead>
               <tr>
-                <th style="width: 110px;">{{ t('Time') }}</th>
-                <th style="width: 160px;">{{ t('Channel') }}</th>
-                <th style="width: 140px;">{{ t('Pattern') }}</th>
-                <th>{{ t('Message Payload') }}</th>
+                <th style="width: 110px;">{{ t('redisBrowser.time') }}</th>
+                <th style="width: 160px;">{{ t('redisBrowser.channel') }}</th>
+                <th style="width: 140px;">{{ t('redisBrowser.pattern') }}</th>
+                <th>{{ t('redisBrowser.messagePayload') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -977,7 +1395,7 @@ watch(
               </tr>
               <tr v-if="store.pubSubMessages.length === 0">
                 <td colspan="4" class="empty-feed-cell">
-                  {{ t('Listening for real-time messages...') }}
+                  {{ t('redisBrowser.listeningMessages') }}
                 </td>
               </tr>
             </tbody>
@@ -991,17 +1409,17 @@ watch(
               v-model="publishChannel"
               type="text"
               class="pattern-input channel-input"
-              :placeholder="t('Publish to channel...')"
+              :placeholder="t('redisBrowser.publishChannel')"
             />
             <input
               v-model="publishMessage"
               type="text"
               class="pattern-input message-input"
-              :placeholder="t('Payload message...')"
+              :placeholder="t('redisBrowser.publishPayload')"
               @keydown.enter.prevent="submitPublish"
             />
             <button class="dbx-button primary" type="button" @click="submitPublish">
-              {{ t('Publish Message') }}
+              {{ t('redisBrowser.publishMessage') }}
             </button>
             <span v-if="pubSubStatus" class="pub-status">{{ pubSubStatus }}</span>
           </div>
@@ -1019,7 +1437,7 @@ watch(
             :disabled="store.slowLogLoading"
             @click="fetchSlowLogs()"
           >
-            {{ store.slowLogLoading ? t('redisBrowser.loadingSlowLogs') : t('Refresh') }}
+            {{ store.slowLogLoading ? t('redisBrowser.loadingSlowLogs') : t('redisBrowser.refresh') }}
           </button>
 
           <button
@@ -1050,7 +1468,7 @@ watch(
               <thead>
                 <tr>
                   <th style="width: 80px;"># ID</th>
-                  <th style="width: 130px;">{{ t('Time') }}</th>
+                  <th style="width: 130px;">{{ t('redisBrowser.time') }}</th>
                   <th style="width: 120px;">{{ t('redisBrowser.executionTime') }}</th>
                   <th>{{ t('redisBrowser.command') }}</th>
                   <th style="width: 180px;">{{ t('redisBrowser.client') }}</th>
@@ -1165,7 +1583,7 @@ watch(
               <span class="cli-command-text">{{ item.command }}</span>
               <span v-if="item.durationMs !== undefined" class="cli-duration">({{ item.durationMs }}ms)</span>
             </div>
-            <pre class="cli-result-block" :class="{ error: item.isError }">{{ item.result }}</pre>
+            <pre class="cli-result-block" :class="{ error: item.isError, cancelled: item.cancelled }">{{ item.result }}</pre>
           </div>
         </div>
 
@@ -1199,35 +1617,169 @@ watch(
     <!-- XADD Stream Entry Dialog Modal -->
     <div v-if="showXaddModal" class="modal-overlay" @click.self="showXaddModal = false">
       <div class="modal-card dbx-surface dbx-border">
-        <h3>{{ t('Append Stream Entry (XADD)') }}</h3>
-        <p class="modal-subtitle">{{ t('Stream Key') }}: <code>{{ store.detail?.key }}</code></p>
+        <h3>{{ t('redisBrowser.appendStream') }}</h3>
+        <p class="modal-subtitle">{{ t('redisBrowser.streamKey') }}: <code>{{ store.detail?.key }}</code></p>
 
         <div class="form-row">
-          <label>{{ t('Entry ID (* for auto-generate)') }}</label>
+          <label>{{ t('redisBrowser.entryId') }}</label>
           <input v-model="xaddEntryId" type="text" class="pattern-input" placeholder="*" />
         </div>
 
         <div class="form-row">
-          <label>{{ t('Maxlen Trimming (Optional)') }}</label>
+          <label>{{ t('redisBrowser.maxlen') }}</label>
           <input v-model.number="xaddMaxlen" type="number" min="1" class="pattern-input" placeholder="e.g. 1000" />
         </div>
 
         <div class="fields-header">
-          <span>{{ t('Fields (Key-Value Pairs)') }}</span>
-          <button class="dbx-button" type="button" @click="addXaddField">+ {{ t('Add Field') }}</button>
+          <span>{{ t('redisBrowser.fields') }}</span>
+          <button class="dbx-button" type="button" @click="addXaddField">+ {{ t('redisBrowser.addField') }}</button>
         </div>
 
         <div class="fields-list">
           <div v-for="(f, i) in xaddFields" :key="i" class="field-row">
-            <input v-model="f.field" type="text" class="pattern-input" :placeholder="t('Field name')" />
-            <input v-model="f.value" type="text" class="pattern-input" :placeholder="t('Field value')" />
+            <input v-model="f.field" type="text" class="pattern-input" :placeholder="t('redisBrowser.fieldName')" />
+            <input v-model="f.value" type="text" class="pattern-input" :placeholder="t('redisBrowser.fieldValue')" />
             <button class="dbx-button destructive" type="button" @click="removeXaddField(i)">&times;</button>
           </div>
         </div>
 
         <div class="modal-actions">
-          <button class="dbx-button" type="button" @click="showXaddModal = false">{{ t('Cancel') }}</button>
-          <button class="dbx-button primary" type="button" @click="submitXadd">{{ t('Execute XADD') }}</button>
+          <button class="dbx-button" type="button" @click="showXaddModal = false">{{ t('redisBrowser.cancel') }}</button>
+          <button class="dbx-button primary" type="button" @click="submitXadd">{{ t('redisBrowser.executeXadd') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Element Mutation Modal (list/set/zset/stream writes) -->
+    <div v-if="showMutateModal" class="modal-overlay" @click.self="showMutateModal = false">
+      <div class="modal-card dbx-surface dbx-border">
+        <h3>{{ mutateModalTitle }}</h3>
+        <p class="modal-subtitle">{{ t('redisBrowser.keyName') }}: <code>{{ store.detail?.key }}</code></p>
+
+        <template v-if="mutateOp === 'push'">
+          <div class="form-row">
+            <label>{{ t('redisBrowser.elementsOnePerLine') }}</label>
+            <textarea v-model="mutateText" class="modal-textarea" rows="4"></textarea>
+          </div>
+          <label class="checkbox-row">
+            <input v-model="listPushHead" type="checkbox" />
+            {{ t('redisBrowser.insertAtHead') }}
+          </label>
+        </template>
+
+        <template v-else-if="mutateOp === 'lset'">
+          <div class="form-row">
+            <label>{{ t('redisBrowser.listIndex') }}</label>
+            <input v-model="mutateIndex" type="number" class="pattern-input" />
+          </div>
+          <div class="form-row">
+            <label>{{ t('redisBrowser.value') }}</label>
+            <textarea v-model="mutateText" class="modal-textarea" rows="3"></textarea>
+          </div>
+        </template>
+
+        <div v-else-if="mutateOp === 'lremIndex'" class="form-row">
+          <label>{{ t('redisBrowser.listIndex') }}</label>
+          <input v-model="mutateIndex" type="number" class="pattern-input" />
+        </div>
+
+        <div v-else-if="mutateOp === 'sadd' || mutateOp === 'srem' || mutateOp === 'zrem'" class="form-row">
+          <label>{{ t('redisBrowser.membersOnePerLine') }}</label>
+          <textarea v-model="mutateText" class="modal-textarea" rows="4"></textarea>
+        </div>
+
+        <template v-else-if="mutateOp === 'zadd'">
+          <div class="form-row">
+            <label>{{ t('redisBrowser.member') }}</label>
+            <input v-model="mutateMember" type="text" class="pattern-input" />
+          </div>
+          <div class="form-row">
+            <label>{{ t('redisBrowser.score') }}</label>
+            <input v-model="mutateScore" type="number" step="any" class="pattern-input" />
+          </div>
+        </template>
+
+        <div v-else-if="mutateOp === 'xdel'" class="form-row">
+          <label>{{ t('redisBrowser.entryIdsOnePerLine') }}</label>
+          <textarea v-model="mutateText" class="modal-textarea" rows="4"></textarea>
+        </div>
+
+        <div class="modal-actions">
+          <button class="dbx-button" type="button" @click="showMutateModal = false">{{ t('redisBrowser.cancel') }}</button>
+          <button class="dbx-button primary" type="button" @click="submitMutate">{{ t('redisBrowser.apply') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Create Key Modal -->
+    <div v-if="showCreateModal" class="modal-overlay" @click.self="showCreateModal = false">
+      <div class="modal-card dbx-surface dbx-border">
+        <h3>{{ t('redisBrowser.newKey') }}</h3>
+
+        <div class="form-row">
+          <label>{{ t('redisBrowser.keyName') }}</label>
+          <input v-model="createKeyName" type="text" class="pattern-input" />
+        </div>
+
+        <div class="form-row">
+          <label>{{ t('redisBrowser.keyType') }}</label>
+          <select v-model="createKeyType" class="db-select">
+            <option v-for="typeOption in REDIS_KEY_TYPES" :key="typeOption" :value="typeOption">
+              {{ typeOption }}
+            </option>
+          </select>
+        </div>
+
+        <div v-if="createKeyType === 'string'" class="form-row">
+          <label>{{ t('redisBrowser.initialValue') }}</label>
+          <textarea v-model="createStringValue" class="modal-textarea" rows="3"></textarea>
+        </div>
+
+        <template v-else-if="createKeyType === 'hash' || createKeyType === 'stream'">
+          <div class="fields-header">
+            <span>{{ t('redisBrowser.fields') }}</span>
+            <button class="dbx-button" type="button" @click="createFields.push({ field: '', value: '' })">
+              + {{ t('redisBrowser.addField') }}
+            </button>
+          </div>
+          <div class="fields-list">
+            <div v-for="(f, i) in createFields" :key="i" class="field-row">
+              <input v-model="f.field" type="text" class="pattern-input" :placeholder="t('redisBrowser.fieldName')" />
+              <input v-model="f.value" type="text" class="pattern-input" :placeholder="t('redisBrowser.fieldValue')" />
+              <button class="dbx-button destructive" type="button" @click="createFields.splice(i, 1)">&times;</button>
+            </div>
+          </div>
+        </template>
+
+        <div v-else-if="createKeyType === 'list' || createKeyType === 'set'" class="form-row">
+          <label>{{ t('redisBrowser.elementsOnePerLine') }}</label>
+          <textarea v-model="createElementsText" class="modal-textarea" rows="4"></textarea>
+        </div>
+
+        <template v-else>
+          <div class="fields-header">
+            <span>{{ t('redisBrowser.zsetMembers') }}</span>
+            <button class="dbx-button" type="button" @click="createZsetEntries.push({ member: '', score: '0' })">
+              + {{ t('redisBrowser.addZsetMember') }}
+            </button>
+          </div>
+          <div class="fields-list">
+            <div v-for="(entry, i) in createZsetEntries" :key="i" class="field-row">
+              <input v-model="entry.member" type="text" class="pattern-input" :placeholder="t('redisBrowser.member')" />
+              <input v-model="entry.score" type="number" step="any" class="pattern-input" :placeholder="t('redisBrowser.score')" />
+              <button class="dbx-button destructive" type="button" @click="createZsetEntries.splice(i, 1)">&times;</button>
+            </div>
+          </div>
+        </template>
+
+        <div class="form-row">
+          <label>{{ t('redisBrowser.ttlOptional') }}</label>
+          <input v-model="createTtl" type="number" min="1" class="pattern-input" />
+        </div>
+
+        <div class="modal-actions">
+          <button class="dbx-button" type="button" @click="showCreateModal = false">{{ t('redisBrowser.cancel') }}</button>
+          <button class="dbx-button primary" type="button" @click="submitCreateKey">{{ t('redisBrowser.createKey') }}</button>
         </div>
       </div>
     </div>
@@ -1510,6 +2062,47 @@ watch(
   background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 12%, transparent);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.detail-toolbar {
+  flex-wrap: wrap;
+}
+
+.elements-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 90%, transparent);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+.elements-hint {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.modal-textarea {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 12px;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  resize: vertical;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 12px;
+  cursor: pointer;
 }
 
 .redis-value-grid {
@@ -1975,6 +2568,11 @@ watch(
 .cli-result-block.error {
   color: var(--destructive);
   background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+
+.cli-result-block.cancelled {
+  color: var(--muted-foreground);
+  opacity: 0.75;
 }
 
 .cli-input-bar {

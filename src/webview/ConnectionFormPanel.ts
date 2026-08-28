@@ -6,6 +6,7 @@ import type { ConnectionService } from '../db/ConnectionService';
 import type { DbClient, SupportedDriver } from '../db/DbClient';
 import type { RedisClient } from '../db/RedisClient';
 import { toDriverOptions } from '../db/resolveConnect';
+import { withTimeout } from '../db/withTimeout';
 import { createNoopLogger, type Logger } from '../diagnostics/logger';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import type { HostKeyStore } from '../ssh/HostKeyStore';
@@ -18,7 +19,10 @@ import { registerPanel } from './panelTracker';
 
 type FormMessage =
   | { type: 'submit'; payload: Record<string, unknown> }
-  | { type: 'testConnection'; payload: Record<string, unknown> };
+  | { type: 'testConnection'; payload: Record<string, unknown>; requestId?: number }
+  | { type: 'cancelTest'; requestId?: number };
+
+export const TEST_CONNECTION_TIMEOUT_MS = 15_000;
 
 export function parsePayloadToConfig(
   payload: Record<string, unknown>,
@@ -116,6 +120,82 @@ function buildTunnelDeps(
   };
 }
 
+export interface ConnectionTestDeps {
+  manager: ConnectionManager;
+  getClient: (driver: SupportedDriver) => DbClient;
+  tunnelManager: SshTunnelManager;
+  hostKeyStore: HostKeyStore;
+  prompts: HostKeyPrompts;
+  connectionService: ConnectionService;
+  redisClient: RedisClient;
+  logger: Logger;
+}
+
+/**
+ * Runs a connection test with a hard {@link TEST_CONNECTION_TIMEOUT_MS} cap.
+ * The timeout only stops the wait: the underlying attempt is wound down by
+ * the finally-block tunnel disposal and the driver's own connect timeout.
+ * Exported for tests.
+ */
+export async function runConnectionTest(
+  deps: ConnectionTestDeps,
+  payload: Record<string, unknown>,
+  existingId?: string
+): Promise<{ ok: boolean; message: string }> {
+  let config: ConnectionConfig | undefined;
+  let wasSaved = false;
+  try {
+    config = parsePayloadToConfig(payload, existingId);
+    const testConfig = config;
+    const password = payload.password ? String(payload.password) : undefined;
+    wasSaved = Boolean(existingId);
+
+    deps.logger.info(`Testing connection [${testConfig.driver}] ${testConfig.host}:${testConfig.port}`);
+
+    const run = async (): Promise<void> => {
+      const endpoint = await deps.tunnelManager.ensureTunnel(
+        testConfig,
+        buildTunnelDeps(deps.manager, deps.hostKeyStore, deps.prompts, payload)
+      );
+      const options = toDriverOptions({
+        config: testConfig,
+        password: password ?? (await deps.manager.getPassword(testConfig.id)),
+        resolvedHost: endpoint.host,
+        resolvedPort: endpoint.port
+      });
+
+      if (testConfig.driver === 'redis') {
+        if (wasSaved) {
+          await deps.connectionService.withRedis(testConfig.id, (redisOptions) =>
+            deps.redisClient.testConnection(redisOptions)
+          );
+        } else {
+          await deps.redisClient.testConnection(options);
+        }
+      } else {
+        await deps.getClient(testConfig.driver).testConnection(options);
+      }
+    };
+
+    await withTimeout(
+      run(),
+      TEST_CONNECTION_TIMEOUT_MS,
+      t('Connection test timed out after {seconds}s', { seconds: TEST_CONNECTION_TIMEOUT_MS / 1000 })
+    );
+
+    deps.logger.info(`Test connection successful for [${testConfig.driver}] ${testConfig.host}:${testConfig.port}`);
+    return { ok: true, message: t('Connected') };
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    deps.logger.error(`Test connection failed: ${errMsg}`);
+    return { ok: false, message: errMsg };
+  } finally {
+    if (config && !wasSaved) {
+      deps.tunnelManager.dispose(config.id);
+    }
+  }
+}
+
 export class ConnectionFormPanel {
   static open(
     context: vscode.ExtensionContext,
@@ -157,61 +237,42 @@ export class ConnectionFormPanel {
       }
     );
 
+    // Cancelled or superseded test requests: their late results are dropped.
+    const cancelledTests = new Set<number>();
+    let localTestCounter = 0;
+
     panel.webview.onDidReceiveMessage(async (message: FormMessage) => {
-      if (message.type === 'testConnection') {
-        let config: ConnectionConfig | undefined;
-        let wasSaved = false;
-        try {
-          const payload = message.payload ?? {};
-          config = parsePayloadToConfig(payload, existing?.id);
-          const password = payload.password ? String(payload.password) : undefined;
-          wasSaved = Boolean(existing?.id);
-
-          logger.info(`Testing connection [${config.driver}] ${config.host}:${config.port}`);
-
-          const endpoint = await tunnelManager.ensureTunnel(
-            config,
-            buildTunnelDeps(manager, hostKeyStore, prompts, payload)
-          );
-          const options = toDriverOptions({
-            config,
-            password: password ?? (await manager.getPassword(config.id)),
-            resolvedHost: endpoint.host,
-            resolvedPort: endpoint.port
-          });
-
-          if (config.driver === 'redis') {
-            if (wasSaved) {
-              await connectionService.withRedis(config.id, (redisOptions) =>
-                redisClient.testConnection(redisOptions)
-              );
-            } else {
-              await redisClient.testConnection(options);
-            }
-          } else {
-            await getClient(config.driver).testConnection(options);
-          }
-
-          logger.info(`Test connection successful for [${config.driver}] ${config.host}:${config.port}`);
-          panel.webview.postMessage({
-            type: 'testResult',
-            payload: { ok: true, message: t('Connected') }
-          });
-        } catch (error) {
-          const errMsg = error instanceof Error ? error.message : String(error);
-          logger.error(`Test connection failed: ${errMsg}`);
-          panel.webview.postMessage({
-            type: 'testResult',
-            payload: {
-              ok: false,
-              message: errMsg
-            }
-          });
-        } finally {
-          if (config && !wasSaved) {
-            tunnelManager.dispose(config.id);
-          }
+      if (message.type === 'cancelTest') {
+        if (typeof message.requestId === 'number') {
+          cancelledTests.add(message.requestId);
         }
+        return;
+      }
+
+      if (message.type === 'testConnection') {
+        const requestId =
+          typeof message.requestId === 'number' ? message.requestId : ++localTestCounter;
+        const result = await runConnectionTest(
+          {
+            manager,
+            getClient,
+            tunnelManager,
+            hostKeyStore,
+            prompts,
+            connectionService,
+            redisClient,
+            logger
+          },
+          message.payload ?? {},
+          existing?.id
+        );
+        if (cancelledTests.delete(requestId)) {
+          return;
+        }
+        panel.webview.postMessage({
+          type: 'testResult',
+          payload: { ...result, requestId }
+        });
         return;
       }
 

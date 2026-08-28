@@ -3,15 +3,25 @@ import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
 import type { ConnectionService } from '../db/ConnectionService';
 import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient';
-import { rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
+import { ensureStatementLimit } from '../db/queryGuard';
+import { splitSqlStatements, type SqlDialect } from '../db/splitSqlStatements';
+import { rebuildSql } from '../db/sqlPagination';
 import { buildUpdateCellStatement } from '../db/sqlUpdate';
 import type { QueryResult } from '../db/types';
 import { withTimeout } from '../db/withTimeout';
 import { analyzeSqlSafety } from '../safety/destructiveSql';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
+import {
+  escapeAttr,
+  handleExportResults,
+  parsePaginationOptions,
+  parsePkPayload,
+  parseRequestId
+} from './panelMessages';
 import { registerPanel } from './panelTracker';
 import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
+import { runStatementsSequentially } from './runStatements';
 import { themeBodyClass } from './theme';
 import { getAllWebviewStrings, t } from '../i18n/t';
 
@@ -29,16 +39,9 @@ interface QueryMessage {
   limit?: unknown;
   sort?: unknown;
   filter?: unknown;
-}
-
-interface SortPayload {
-  column: string;
-  dir: 'asc' | 'desc';
-}
-
-interface FilterPayload {
-  column: string;
-  value: string;
+  format?: unknown;
+  columns?: unknown;
+  rows?: unknown;
 }
 
 const lastSqlByPanelId = new Map<string, string>();
@@ -163,7 +166,7 @@ export class QueryPanel {
           return;
         }
 
-        const result = await executeAndReply(
+        await executeStatementsAndReply(
           connectionService,
           client,
           connection,
@@ -172,14 +175,6 @@ export class QueryPanel {
           panelId,
           pending.sourceRequestId
         );
-        if (result) {
-          allowedColumnsByPanelId.set(
-            panelId,
-            result.columns
-              .map((column) => column.name)
-              .filter((columnName) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(columnName))
-          );
-        }
         return;
       }
 
@@ -218,14 +213,30 @@ export class QueryPanel {
         return;
       }
 
+      if (message.type === 'exportResults') {
+        await handleExportResults(message, 'query-result');
+        return;
+      }
+
       if (message.type !== 'executeQuery') {
         return;
       }
 
       const sql = String(message.sql ?? '');
       const sourceRequestId = parseRequestId(message.requestId);
-      lastSqlByPanelId.set(panelId, sql);
-      const safety = analyzeSqlSafety(sql);
+      const dialect = connection.driver as SqlDialect;
+      const statements = splitSqlStatements(sql, dialect);
+      if (statements.length === 0) {
+        panel.webview.postMessage({
+          type: 'queryError',
+          panelId,
+          requestId: sourceRequestId,
+          message: t('No executable SQL statement found.')
+        });
+        return;
+      }
+
+      const safety = analyzeSqlSafety(sql, dialect);
       if (safety.dangerous) {
         const requestId = randomUUID();
         pendingConfirms.set(requestId, { sql, sourceRequestId });
@@ -234,12 +245,13 @@ export class QueryPanel {
           panelId,
           requestId,
           sql,
-          reason: safety.reason
+          reason: safety.reason,
+          findings: safety.findings
         });
         return;
       }
 
-      const result = await executeAndReply(
+      await executeStatementsAndReply(
         connectionService,
         client,
         connection,
@@ -248,14 +260,6 @@ export class QueryPanel {
         panelId,
         sourceRequestId
       );
-      if (result) {
-        allowedColumnsByPanelId.set(
-          panelId,
-          result.columns
-            .map((column) => column.name)
-            .filter((columnName) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(columnName))
-        );
-      }
     });
 
     panel.onDidDispose(() => {
@@ -269,7 +273,13 @@ export class QueryPanel {
   }
 }
 
-async function executeAndReply(
+/**
+ * Splits the SQL text and executes each statement in order (TASK-SQL-03).
+ * One statement keeps the legacy single-result protocol (`queryResult`);
+ * multiple statements reply with `queryResults` and one entry per statement.
+ * The first failing statement aborts the rest.
+ */
+async function executeStatementsAndReply(
   connectionService: ConnectionService,
   client: DbClient,
   connection: ConnectionConfig,
@@ -277,43 +287,62 @@ async function executeAndReply(
   webview: vscode.Webview,
   panelId: string,
   requestId?: string
-): Promise<QueryResult | undefined> {
-  try {
-    const result = await withTimeout(
+): Promise<void> {
+  const dialect = connection.driver as SqlDialect;
+  const statements = splitSqlStatements(sql, dialect).map((slice) => slice.text);
+
+  // Pagination (fetchPage -> rebuildSql) only makes sense for exactly one
+  // SELECT/WITH statement; anything else must not be wrapped into a subquery.
+  const single = statements.length === 1 ? statements[0]! : undefined;
+  if (single !== undefined && /^\s*(select|with)\b/i.test(single)) {
+    lastSqlByPanelId.set(panelId, single);
+  } else {
+    lastSqlByPanelId.delete(panelId);
+  }
+
+  const execute = (statement: string): Promise<QueryResult> =>
+    withTimeout(
       connectionService.withSql(connection.id, (options) =>
-        client.executeQuery(options, sql)
+        // Idempotent: the client-side guard recognizes this wrapper and will
+        // not stack a second one.
+        client.executeQuery(options, ensureStatementLimit(statement, dialect))
       ),
       30_000,
       t('Query timed out after 30s')
     );
-    webview.postMessage({ type: 'queryResult', panelId, requestId, result });
-    return result;
-  } catch (error) {
-    webview.postMessage({
-      type: 'queryError',
-      panelId,
-      requestId,
-      message: error instanceof Error ? error.message : String(error)
-    });
-    return undefined;
+
+  if (statements.length <= 1) {
+    try {
+      const result = await execute(single ?? sql);
+      webview.postMessage({ type: 'queryResult', panelId, requestId, result });
+      allowedColumnsByPanelId.set(
+        panelId,
+        result.columns
+          .map((column) => column.name)
+          .filter((columnName) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(columnName))
+      );
+    } catch (error) {
+      webview.postMessage({
+        type: 'queryError',
+        panelId,
+        requestId,
+        message: error instanceof Error ? error.message : String(error)
+      });
+    }
+    return;
   }
-}
 
-function parseRequestId(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-function escapeAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  const entries = await runStatementsSequentially(statements, execute);
+  allowedColumnsByPanelId.delete(panelId);
+  webview.postMessage({ type: 'queryResults', panelId, requestId, entries });
 }
 
 /**
  * Builds the single information_schema query that replaces the previous
- * per-table `listColumns` fan-out (N+1). Exported for tests.
+ * per-table `listColumns` fan-out (N+1). PostgreSQL covers all user schemas
+ * (TASK-PG-04); non-public tables are keyed as `schema.table` while public
+ * tables keep their bare names. MySQL has one schema per database, so the
+ * query stays scoped to it. Exported for tests.
  */
 export function buildSchemaColumnsQuery(
   driver: SupportedDriver,
@@ -322,7 +351,7 @@ export function buildSchemaColumnsQuery(
   if (driver === 'postgresql') {
     return {
       sql:
-        "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, ordinal_position",
+        "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY (table_schema <> 'public'), table_schema, table_name, ordinal_position",
       params: []
     };
   }
@@ -334,30 +363,35 @@ export function buildSchemaColumnsQuery(
 }
 
 /**
- * Groups the flat information_schema rows by table. MySQL returns the
- * canonical uppercase column names, PostgreSQL lowercase; both are handled.
- * Exported for tests.
+ * Groups the flat information_schema rows into completion labels and their
+ * columns. Rows carrying a non-public `table_schema` produce `schema.table`
+ * labels; rows without one (MySQL, or public) keep the bare table name.
+ * MySQL returns the canonical uppercase column names, PostgreSQL lowercase;
+ * both are handled. Exported for tests.
  */
-export function groupSchemaColumns(
-  tables: string[],
-  rows: Array<Record<string, unknown>>
-): Record<string, Array<{ name: string; dataType: string }>> {
-  const grouped = new Map<string, Array<{ name: string; dataType: string }>>();
+export function groupSchemaColumns(rows: Array<Record<string, unknown>>): {
+  tables: string[];
+  columns: Record<string, Array<{ name: string; dataType: string }>>;
+} {
+  const tables: string[] = [];
+  const columns: Record<string, Array<{ name: string; dataType: string }>> = {};
   for (const row of rows) {
     const table = readSchemaField(row, 'table_name');
     const name = readSchemaField(row, 'column_name');
     if (!table || !name) {
       continue;
     }
-    const column = { name, dataType: readSchemaField(row, 'data_type') };
-    const existing = grouped.get(table);
-    if (existing) {
-      existing.push(column);
-    } else {
-      grouped.set(table, [column]);
+    const schema = readSchemaField(row, 'table_schema');
+    const label = schema && schema !== 'public' ? `${schema}.${table}` : table;
+    let existing = columns[label];
+    if (!existing) {
+      existing = [];
+      columns[label] = existing;
+      tables.push(label);
     }
+    existing.push({ name, dataType: readSchemaField(row, 'data_type') });
   }
-  return Object.fromEntries(tables.map((table) => [table, grouped.get(table) ?? []]));
+  return { tables, columns };
 }
 
 function readSchemaField(row: Record<string, unknown>, field: string): string {
@@ -365,7 +399,7 @@ function readSchemaField(row: Record<string, unknown>, field: string): string {
   return typeof value === 'string' ? value : value == null ? '' : String(value);
 }
 
-async function loadSchemaContext(
+export async function loadSchemaContext(
   client: DbClient,
   options: DbConnectOptions,
   driver: SupportedDriver,
@@ -376,54 +410,8 @@ async function loadSchemaContext(
   }
 
   const columnsQuery = buildSchemaColumnsQuery(driver, database);
-  const [tables, columnsResult] = await Promise.all([
-    client.listTables(options, database),
-    client.executeQuery(options, columnsQuery.sql, columnsQuery.params)
-  ]);
-  return { tables, columns: groupSchemaColumns(tables, columnsResult.rows) };
-}
-
-function parsePaginationOptions(message: QueryMessage): RebuildSqlOptions {
-  return {
-    offset: Number(message.offset ?? 0),
-    limit: Number(message.limit ?? 50),
-    sort: parseSort(message.sort),
-    filter: parseFilter(message.filter)
-  };
-}
-
-function parseSort(payload: unknown): SortPayload | undefined {
-  if (!payload || typeof payload !== 'object') {
-    return undefined;
-  }
-  const sortPayload = payload as { column?: unknown; dir?: unknown };
-  if (typeof sortPayload.column !== 'string') {
-    return undefined;
-  }
-  if (sortPayload.dir !== 'asc' && sortPayload.dir !== 'desc') {
-    return undefined;
-  }
-  return {
-    column: sortPayload.column,
-    dir: sortPayload.dir
-  };
-}
-
-function parseFilter(payload: unknown): FilterPayload | undefined {
-  if (!payload || typeof payload !== 'object') {
-    return undefined;
-  }
-  const filterPayload = payload as { column?: unknown; value?: unknown };
-  if (typeof filterPayload.column !== 'string') {
-    return undefined;
-  }
-  if (typeof filterPayload.value !== 'string') {
-    return undefined;
-  }
-  return {
-    column: filterPayload.column,
-    value: filterPayload.value
-  };
+  const columnsResult = await client.executeQuery(options, columnsQuery.sql, columnsQuery.params);
+  return groupSchemaColumns(columnsResult.rows);
 }
 
 async function handleUpdateCell(
@@ -478,17 +466,4 @@ async function handleUpdateCell(
       message: error instanceof Error ? error.message : String(error)
     });
   }
-}
-
-function parsePkPayload(payload: unknown): Record<string, unknown> {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('Primary key values are required');
-  }
-  const entries = Object.entries(payload as Record<string, unknown>).filter(
-    ([key]) => key.trim().length > 0
-  );
-  if (entries.length === 0) {
-    throw new Error('Primary key values are required');
-  }
-  return Object.fromEntries(entries);
 }

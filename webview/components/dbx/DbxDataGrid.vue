@@ -3,8 +3,10 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Ban,
   ChevronDown,
   Copy,
+  Download,
   Filter,
   Plus,
   RefreshCcw,
@@ -38,6 +40,7 @@ import { isColumnEditable } from '../../lib/dbx/gridColumnEditable';
 import { findGridMatches, findNavigableMatches, type GridSearchMatch } from '../../lib/dbx/gridSearch';
 import { clearSelection, reduceGridSelection, type GridSelectionState } from '../../lib/dbx/gridSelection';
 import { applyThemeBodyClass, isVsCodeDarkTheme, listenThemeChanges } from '../../lib/vscodeTheme';
+import { clampColumnWidth, clampPage, resolveColumnWidths } from '../../lib/dbx/columnSizing';
 import { hitTestGrid } from '../../lib/dbx/gridHitTest';
 import { computeCellEditorRect } from '../../lib/dbx/gridEditorLayout';
 import { applyHorizontalWheelScroll, computeHorizontalScrollbarMetrics, resolveCanvasSurfaceWidth, scrollLeftFromThumbPosition } from '../../utils/canvasGridLayout';
@@ -63,7 +66,8 @@ interface UpdateCellPayload {
   table?: string;
   pk?: Record<string, unknown>;
   column: string;
-  value: string;
+  /** `null` means SQL NULL (Set NULL action); `''` is an empty string. */
+  value: string | null;
 }
 
 const props = withDefaults(
@@ -81,6 +85,8 @@ const props = withDefaults(
     visibleColumnNames?: string[];
     initialWhere?: string;
     initialOrderBy?: string;
+    /** false hides the footer pagination and suppresses fetch-page emits. */
+    paginated?: boolean;
   }>(),
   {
     loading: false,
@@ -94,7 +100,8 @@ const props = withDefaults(
     context: 'results',
     visibleColumnNames: undefined,
     initialWhere: '',
-    initialOrderBy: ''
+    initialOrderBy: '',
+    paginated: true
   }
 );
 
@@ -114,6 +121,7 @@ const emit = defineEmits<{
   commit: [payload: { changes: PendingGridChange[] }];
   'update:where': [where: string];
   'update:orderBy': [orderBy: string];
+  'export-results': [payload: { format: 'csv' | 'json' }];
 }>();
 
 const ROW_NUM_WIDTH = 48;
@@ -174,6 +182,8 @@ const editingCell = ref<{
   sourceRow: number;
   col: number;
   value: string;
+  /** True when the cell was NULL when the editor opened (TASK-SQL-07). */
+  wasNull: boolean;
 } | null>(null);
 
 const contextMenu = ref<{
@@ -181,6 +191,17 @@ const contextMenu = ref<{
   x: number;
   y: number;
 } | null>(null);
+
+const exportMenuOpen = ref(false);
+const canExport = computed(() => Boolean(props.result && props.result.rows.length > 0));
+
+function onExportResults(format: 'csv' | 'json'): void {
+  exportMenuOpen.value = false;
+  if (!canExport.value) {
+    return;
+  }
+  emit('export-results', { format });
+}
 
 const resolvedShowEditActions = computed(
   () => props.showEditActions ?? props.editMode === 'staged'
@@ -203,21 +224,68 @@ const displayedColumns = computed(() => {
     : props.result.columns.map((col, idx) => ({ col, originalIndex: idx }));
 });
 
-const columnWidths = computed(() => {
-  const count = displayedColumns.value.length;
-  if (count === 0) return [];
-  const baseWidth = count * DEFAULT_COL_WIDTH;
-  const availWidth = Math.max(0, canvasViewportWidth.value - ROW_NUM_WIDTH);
-  if (availWidth > baseWidth) {
-    const extraTotal = availWidth - baseWidth;
-    const extraPerCol = Math.floor(extraTotal / count);
-    const remainder = extraTotal % count;
-    return displayedColumns.value.map((_, idx) =>
-      DEFAULT_COL_WIDTH + extraPerCol + (idx === count - 1 ? remainder : 0)
-    );
+// Column widths dragged by the user, keyed by column name (TASK-SQL-08).
+const columnWidthOverrides = ref<Record<string, number>>({});
+
+const columnWidths = computed(() =>
+  resolveColumnWidths({
+    columnNames: displayedColumns.value.map((entry) => entry.col.name),
+    overrides: columnWidthOverrides.value,
+    viewportWidth: Math.max(0, canvasViewportWidth.value - ROW_NUM_WIDTH),
+    defaultWidth: DEFAULT_COL_WIDTH
+  })
+);
+
+let colResizeState: { colName: string; startX: number; startWidth: number } | null = null;
+const colResizing = ref(false);
+
+function startColResize(idx: number, event: PointerEvent): void {
+  const name = displayedColumns.value[idx]?.col.name;
+  if (!name) return;
+  colResizing.value = true;
+  colResizeState = {
+    colName: name,
+    startX: event.clientX,
+    startWidth: columnWidths.value[idx] ?? DEFAULT_COL_WIDTH
+  };
+  try {
+    (event.target as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+  } catch {
+    // ignore pointer capture errors in unsupported environments
   }
-  return displayedColumns.value.map(() => DEFAULT_COL_WIDTH);
-});
+}
+
+function onColResizeMove(event: PointerEvent): void {
+  if (!colResizeState) return;
+  const next = clampColumnWidth(colResizeState.startWidth + event.clientX - colResizeState.startX);
+  columnWidthOverrides.value = { ...columnWidthOverrides.value, [colResizeState.colName]: next };
+  schedulePaint();
+}
+
+function stopColResize(): void {
+  colResizeState = null;
+  colResizing.value = false;
+}
+
+/** Double-clicking a resizer restores that column's default width. */
+function resetColWidth(idx: number): void {
+  const name = displayedColumns.value[idx]?.col.name;
+  if (!name || columnWidthOverrides.value[name] === undefined) return;
+  const next = { ...columnWidthOverrides.value };
+  delete next[name];
+  columnWidthOverrides.value = next;
+  schedulePaint();
+}
+
+// A different column set (new query) invalidates dragged widths.
+watch(
+  () => props.result?.columns.map((column) => column.name).join('\u0000') ?? '',
+  (next, prev) => {
+    if (next !== prev) {
+      columnWidthOverrides.value = {};
+    }
+  }
+);
 
 const columnOffsets = computed(() => {
   const offsets: number[] = [];
@@ -240,6 +308,33 @@ const totalPages = computed(() => {
 });
 
 const currentPage = computed(() => Math.floor(offset.value / limit.value) + 1);
+
+// Direct page jump (TASK-SQL-09).
+const pageInput = ref(1);
+
+watch(currentPage, (page) => {
+  pageInput.value = page;
+});
+
+function jumpToPage(): void {
+  const target = clampPage(pageInput.value, totalPages.value);
+  pageInput.value = target;
+  const nextOffset = (target - 1) * limit.value;
+  if (nextOffset === offset.value) {
+    return;
+  }
+  offset.value = nextOffset;
+  requestPage();
+}
+
+/** Blur resets invalid input (empty, NaN, out of range) to the current page. */
+function syncPageInput(): void {
+  const raw = Number(pageInput.value);
+  const truncated = Math.trunc(raw);
+  if (!Number.isFinite(raw) || truncated < 1 || truncated > totalPages.value) {
+    pageInput.value = currentPage.value;
+  }
+}
 
 const horizontalScrollbar = computed(() =>
   computeHorizontalScrollbarMetrics(totalWidth.value, canvasViewportWidth.value, scrollLeft.value)
@@ -661,6 +756,9 @@ function resetOnPageChange(): void {
 }
 
 function requestPage(): void {
+  if (!props.paginated) {
+    return;
+  }
   resetOnPageChange();
   const payload: {
     offset: number;
@@ -797,11 +895,13 @@ function onCanvasDoubleClick(event: MouseEvent): void {
     return;
   }
   const current = editableRows.value[sourceRow]?.data[displayed.originalIndex];
+  const wasNull = current === null || current === undefined;
   editingCell.value = {
     visibleRow: hit.row,
     sourceRow,
     col: hit.col,
-    value: current === null || current === undefined ? '' : String(current)
+    value: wasNull ? '' : String(current),
+    wasNull
   };
   schedulePaint();
 }
@@ -921,7 +1021,7 @@ function submitEdit(): void {
   if (!editingCell.value || !props.result) {
     return;
   }
-  const { sourceRow, col, value } = editingCell.value;
+  const { sourceRow, col, value, wasNull } = editingCell.value;
   const displayed = displayedColumns.value[col];
   if (!displayed) {
     editingCell.value = null;
@@ -930,26 +1030,82 @@ function submitEdit(): void {
   const originalCol = displayed.originalIndex;
   const column = displayed.col.name;
 
+  // TASK-SQL-07: an untouched empty editor on a NULL cell keeps NULL;
+  // clearing a non-null cell yields an explicit empty string ''.
+  const nextValue: string | null = wasNull && value === '' ? null : value;
+
   if (canStagedEdit.value) {
-    editableRows.value = applyCellEdit(editableRows.value, sourceRow, originalCol, value);
+    editableRows.value = applyCellEdit(editableRows.value, sourceRow, originalCol, nextValue);
     editingCell.value = null;
     schedulePaint();
     return;
   }
 
   if (canImmediateEdit.value) {
+    if (wasNull && nextValue === null) {
+      // No-op: cell was NULL and stays NULL.
+      editingCell.value = null;
+      schedulePaint();
+      return;
+    }
     emit('update-cell', {
       requestId: crypto.randomUUID(),
       rowIndex: sourceRow,
       table: props.tableName,
       pk: buildPrimaryKey(sourceRow),
       column,
-      value
+      value: nextValue
     });
   }
   editingCell.value = null;
   schedulePaint();
 }
+
+/** Explicit "Set NULL" from the context menu (TASK-SQL-07). */
+function setSelectedCellNull(): void {
+  hideContextMenu();
+  const sel = selection.value;
+  if (!props.result || sel.mode !== 'cell') {
+    return;
+  }
+  const visibleRow = sel.row;
+  const col = sel.col;
+  const displayed = displayedColumns.value[col];
+  if (!displayed || !canCellBeEdited(visibleRow, displayed.originalIndex)) {
+    return;
+  }
+  const sourceRow = visibleRowEntries.value[visibleRow]?.sourceIndex;
+  if (sourceRow === undefined) {
+    return;
+  }
+  if (canStagedEdit.value) {
+    editableRows.value = applyCellEdit(editableRows.value, sourceRow, displayed.originalIndex, null);
+    schedulePaint();
+    return;
+  }
+  if (canImmediateEdit.value) {
+    emit('update-cell', {
+      requestId: crypto.randomUUID(),
+      rowIndex: sourceRow,
+      table: props.tableName,
+      pk: buildPrimaryKey(sourceRow),
+      column: displayed.col.name,
+      value: null
+    });
+  }
+}
+
+const canSetNull = computed(() => {
+  const sel = selection.value;
+  if (sel.mode !== 'cell' || (!canStagedEdit.value && !canImmediateEdit.value)) {
+    return false;
+  }
+  const displayed = displayedColumns.value[sel.col];
+  if (!displayed) {
+    return false;
+  }
+  return canCellBeEdited(sel.row, displayed.originalIndex);
+});
 
 function cancelEdit(): void {
   editingCell.value = null;
@@ -1008,11 +1164,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
 }
 
 function onOutsidePointerDown(event: PointerEvent): void {
-  if (!contextMenu.value) {
-    return;
-  }
   const target = event.target as HTMLElement | null;
-  if (!target?.closest('.dbx-context-menu')) {
+  if (exportMenuOpen.value && !target?.closest('.dbx-export-wrap')) {
+    exportMenuOpen.value = false;
+  }
+  if (contextMenu.value && !target?.closest('.dbx-context-menu')) {
     hideContextMenu();
   }
 }
@@ -1262,6 +1418,27 @@ onUnmounted(() => {
           <RefreshCcw :size="12" />
           {{ t('dbxGrid.refresh') }}
         </button>
+        <div class="dbx-export-wrap">
+          <button
+            type="button"
+            class="dbx-btn"
+            :disabled="!canExport"
+            :title="t('dbxGrid.export')"
+            @click.stop="exportMenuOpen = !exportMenuOpen"
+          >
+            <Download :size="12" />
+            {{ t('dbxGrid.export') }}
+            <ChevronDown :size="10" />
+          </button>
+          <div v-if="exportMenuOpen" class="dbx-export-menu">
+            <button type="button" class="dbx-context-menu-item" @click="onExportResults('csv')">
+              {{ t('dbxGrid.exportCsv') }}
+            </button>
+            <button type="button" class="dbx-context-menu-item" @click="onExportResults('json')">
+              {{ t('dbxGrid.exportJson') }}
+            </button>
+          </div>
+        </div>
         <template v-if="context === 'table' && resolvedShowEditActions">
           <button v-if="canStagedEdit" type="button" class="dbx-btn" @click="onAddRow">
             <Plus :size="12" />
@@ -1294,7 +1471,7 @@ onUnmounted(() => {
                 :key="item.col.name"
                 class="dbx-header-cell"
                 :style="{ width: `${columnWidths[idx]}px` }"
-                @click="toggleSort(item.col.name)"
+                @click="colResizing ? undefined : toggleSort(item.col.name)"
               >
                 <div class="dbx-header-name">
                   <span class="dbx-col-title">{{ item.col.name }}</span>
@@ -1303,6 +1480,15 @@ onUnmounted(() => {
                 <span class="dbx-col-type" :class="typeColorClass(item.col.dataType)">
                   {{ formatHeaderType(item.col.dataType) }}
                 </span>
+                <div
+                  class="dbx-col-resizer"
+                  @click.stop
+                  @dblclick.stop="resetColWidth(idx)"
+                  @pointerdown.stop.prevent="startColResize(idx, $event)"
+                  @pointermove="onColResizeMove"
+                  @pointerup="stopColResize"
+                  @pointercancel="stopColResize"
+                />
               </div>
             </div>
           </div>
@@ -1380,11 +1566,20 @@ onUnmounted(() => {
               <Copy :size="12" />
               {{ t('dbxGrid.copy') }}
             </button>
+            <button
+              v-if="canSetNull"
+              type="button"
+              class="dbx-context-menu-item"
+              @click="setSelectedCellNull"
+            >
+              <Ban :size="12" />
+              {{ t('dbxGrid.setNull') }}
+            </button>
           </div>
         </div>
       </div>
 
-      <div class="dbx-footer">
+      <div v-if="paginated" class="dbx-footer">
         <select v-model.number="limit" class="dbx-select" @change="offset = 0; requestPage()">
           <option :value="25">25</option>
           <option :value="50">50</option>
@@ -1395,7 +1590,17 @@ onUnmounted(() => {
         <button type="button" class="dbx-btn" :disabled="offset <= 0" @click="offset = Math.max(0, offset - limit); requestPage()">
           {{ t('dbxGrid.prevPage') }}
         </button>
-        <span class="dbx-footer-text">{{ currentPage }} / {{ totalPages }}</span>
+        <input
+          v-model.number="pageInput"
+          type="number"
+          min="1"
+          :max="totalPages"
+          class="dbx-page-input"
+          :title="t('dbxGrid.jumpToPage')"
+          @keydown.enter.prevent="jumpToPage"
+          @blur="syncPageInput"
+        />
+        <span class="dbx-footer-text">/ {{ totalPages }}</span>
         <button
           type="button"
           class="dbx-btn"
@@ -1555,6 +1760,24 @@ body.vscode-dark .dbx-label-order {
   flex-shrink: 0;
 }
 
+.dbx-export-wrap {
+  position: relative;
+}
+
+.dbx-export-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 0;
+  z-index: 70;
+  min-width: 110px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--vscode-menu-background, var(--vscode-editor-background, var(--background)));
+  color: var(--vscode-menu-foreground, var(--foreground));
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--foreground) 30%, transparent);
+  padding: 4px;
+}
+
 .dbx-grid-data {
   display: flex;
   flex: 1;
@@ -1649,6 +1872,7 @@ body.vscode-dark .dbx-header-bar {
 }
 
 .dbx-header-cell {
+  position: relative;
   flex-shrink: 0;
   border-right: 1px solid var(--border);
   padding: 6px 8px;
@@ -1657,6 +1881,21 @@ body.vscode-dark .dbx-header-bar {
   box-sizing: border-box;
   font-size: 12px;
   font-weight: 600;
+}
+
+.dbx-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+}
+
+.dbx-col-resizer:hover {
+  background: color-mix(in srgb, var(--ring, var(--border)) 60%, transparent);
 }
 
 .dbx-header-cell:hover {
@@ -1772,6 +2011,17 @@ body.vscode-dark .dbx-header-bar {
 
 .dbx-footer-text {
   color: var(--muted-foreground);
+}
+
+.dbx-page-input {
+  width: 52px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--foreground);
+  padding: 2px 6px;
+  font-size: 12px;
+  text-align: center;
 }
 
 .dbx-footer-spacer {

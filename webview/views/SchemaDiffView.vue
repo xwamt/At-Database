@@ -54,6 +54,10 @@ function copyMigrationSql(): void {
   });
 }
 
+function saveMigrationSql(): void {
+  props.vscode.postMessage({ type: 'saveMigrationSql', panelId: props.panelId });
+}
+
 onMounted(() => {
   store.initialize({
     panelId: props.panelId,
@@ -225,6 +229,9 @@ onBeforeUnmount(() => {
           <div class="header-spacer"></div>
           <button class="dbx-button" @click="copyMigrationSql">
             {{ copyFeedback ? t('Copied!') : t('schemaDiff.copySql') }}
+          </button>
+          <button class="dbx-button" :disabled="!store.result?.migrationSql" @click="saveMigrationSql">
+            {{ t('schemaDiff.saveSql') }}
           </button>
         </header>
         <pre class="full-sql-editor"><code>{{ store.result?.migrationSql || '-- No migration needed' }}</code></pre>

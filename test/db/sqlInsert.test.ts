@@ -24,6 +24,17 @@ describe('buildInsertRowStatement', () => {
     expect(statement.params).toEqual(['Bob']);
   });
 
+  it('schema-qualifies postgresql inserts', () => {
+    const statement = buildInsertRowStatement({
+      driver: 'postgresql',
+      table: 'orders',
+      schema: 'sales',
+      values: { name: 'Alice' },
+      allowedColumns: ['id', 'name']
+    });
+    expect(statement.sql).toBe('INSERT INTO "sales"."orders" ("name") VALUES ($1)');
+  });
+
   it('rejects empty values', () => {
     expect(() =>
       buildInsertRowStatement({

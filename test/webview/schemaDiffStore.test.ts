@@ -55,6 +55,22 @@ describe('schemaDiff store', () => {
     expect(store.loading).toBe(false);
   });
 
+  it('keeps the source/target schemas from a postgresql diff result', () => {
+    const store = useSchemaDiffStore();
+    store.setDiffResult({
+      sourceDatabase: 'dev',
+      targetDatabase: 'test',
+      driver: 'postgresql',
+      sourceSchema: 'sales',
+      targetSchema: 'archive',
+      tables: [],
+      migrationSql: ''
+    });
+
+    expect(store.result?.sourceSchema).toBe('sales');
+    expect(store.result?.targetSchema).toBe('archive');
+  });
+
   it('handles error state', () => {
     const store = useSchemaDiffStore();
     store.setError('Failed to connect to database');

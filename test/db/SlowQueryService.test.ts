@@ -93,6 +93,7 @@ describe('SlowQueryService', () => {
     expect(diag.processes).toHaveLength(0);
     expect(diag.slowQueries).toHaveLength(0);
     expect(diag.hasDigestSupport).toBe(false);
+    expect(diag.digestNoticeCode).toBe('mysql_performance_schema_disabled');
     expect(diag.digestNotice).toContain('performance_schema');
   });
 
@@ -136,6 +137,7 @@ describe('SlowQueryService', () => {
     expect(diag.processes).toHaveLength(1);
     expect(diag.processes[0].id).toBe('202');
     expect(diag.hasDigestSupport).toBe(false);
+    expect(diag.digestNoticeCode).toBe('pg_stat_statements_missing');
     expect(diag.digestNotice).toContain('pg_stat_statements');
   });
 
@@ -162,5 +164,38 @@ describe('SlowQueryService', () => {
 
     await service.killProcess('c2', 'postgresql', 202, 'connection');
     expect(executeQueryMock).toHaveBeenCalledWith(expect.anything(), 'SELECT pg_terminate_backend(202) AS result');
+  });
+
+  it('reports whether the postgres cancel signal was actually delivered', async () => {
+    const executeQueryMock = vi.fn();
+    const mockClient: DbClient = { executeQuery: executeQueryMock } as any;
+    const mockConnectionService = {
+      withSql: vi.fn(async (_id, fn) => fn({} as any))
+    } as unknown as ConnectionService;
+    const service = new SlowQueryService(mockConnectionService, () => mockClient);
+
+    executeQueryMock.mockResolvedValueOnce({ columns: [], rows: [{ result: false }] });
+    await expect(service.killProcess('c2', 'postgresql', 999, 'query')).resolves.toBe(false);
+
+    executeQueryMock.mockResolvedValueOnce({ columns: [], rows: [{ result: true }] });
+    await expect(service.killProcess('c2', 'postgresql', 202, 'query')).resolves.toBe(true);
+
+    // Raw string mode from the pg driver.
+    executeQueryMock.mockResolvedValueOnce({ columns: [], rows: [{ result: 't' }] });
+    await expect(service.killProcess('c2', 'postgresql', 202, 'query')).resolves.toBe(true);
+
+    executeQueryMock.mockResolvedValueOnce({ columns: [], rows: [] });
+    await expect(service.killProcess('c2', 'postgresql', 202, 'connection')).resolves.toBe(false);
+  });
+
+  it('treats a completed mysql KILL as delivered', async () => {
+    const executeQueryMock = vi.fn().mockResolvedValue({ columns: [], rows: [] });
+    const mockClient: DbClient = { executeQuery: executeQueryMock } as any;
+    const mockConnectionService = {
+      withSql: vi.fn(async (_id, fn) => fn({} as any))
+    } as unknown as ConnectionService;
+    const service = new SlowQueryService(mockConnectionService, () => mockClient);
+
+    await expect(service.killProcess('c1', 'mysql', 101, 'query')).resolves.toBe(true);
   });
 });

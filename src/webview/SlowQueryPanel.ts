@@ -121,12 +121,24 @@ export class SlowQueryPanel {
 
         try {
           logger.info(`Terminating ${mode} ${procId} on ${connection.label}`);
-          await slowQueryService.killProcess(
+          const applied = await slowQueryService.killProcess(
             connection.id,
             connection.driver as 'postgresql' | 'mysql',
             procId,
             mode
           );
+          if (!applied) {
+            // pg_cancel_backend/pg_terminate_backend return false without
+            // raising when the pid is gone or not cancellable by this role.
+            logger.warn(`Server declined to terminate ${mode} ${procId} on ${connection.label}`);
+            void vscode.window.showWarningMessage(
+              t('Could not cancel process {id}: it may have already finished or you lack permission.', {
+                id: String(procId)
+              })
+            );
+            await postDiagnostics();
+            return;
+          }
           logger.info(`Successfully terminated ${mode} ${procId} on ${connection.label}`);
           void vscode.window.showInformationMessage(t('Process {id} action executed.', { id: String(procId) }));
           await postDiagnostics();

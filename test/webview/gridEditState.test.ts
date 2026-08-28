@@ -72,12 +72,41 @@ describe('applyCellEdit', () => {
     expect(next[0].status).toBe('edited');
   });
 
-  it('converts empty string to null', () => {
+  it('keeps an empty string as empty string (distinct from NULL)', () => {
     const rows = createRowsFromResult([{ id: 1, name: 'Alice', bio: null }], columnNames);
     const next = applyCellEdit(rows, 0, 1, '');
 
+    expect(next[0].data[1]).toBe('');
+    expect(next[0].isDirtyCol[1]).toBe(true);
+    expect(next[0].status).toBe('edited');
+  });
+
+  it('sets NULL explicitly and marks the cell dirty against a non-null original', () => {
+    const rows = createRowsFromResult([{ id: 1, name: 'Alice', bio: null }], columnNames);
+    const next = applyCellEdit(rows, 0, 1, null);
+
     expect(next[0].data[1]).toBeNull();
     expect(next[0].isDirtyCol[1]).toBe(true);
+    expect(next[0].status).toBe('edited');
+  });
+
+  it('setting NULL on an already-null cell stays clean', () => {
+    const rows = createRowsFromResult([{ id: 1, name: 'Alice', bio: null }], columnNames);
+    const next = applyCellEdit(rows, 0, 2, null);
+
+    expect(next[0].data[2]).toBeNull();
+    expect(next[0].isDirtyCol[2]).toBe(false);
+    expect(next[0].status).toBe('clean');
+  });
+
+  it('includes explicit NULL values in collected update changes', () => {
+    let rows = createRowsFromResult([{ id: 1, name: 'Alice', bio: null }], columnNames);
+    rows = applyCellEdit(rows, 0, 1, null);
+
+    const changes = collectPendingChanges(rows, columnNames, pkColumns);
+    expect(changes).toEqual([
+      { type: 'update', rowIndex: 0, pk: { id: 1 }, values: { name: null } }
+    ]);
   });
 
   it('clears isDirtyCol when value matches original', () => {

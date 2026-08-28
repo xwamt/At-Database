@@ -64,16 +64,52 @@ export class DatabaseTreeItem extends vscode.TreeItem {
   }
 }
 
+export class SchemaTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly connectionId: string,
+    public readonly database: string,
+    public readonly schema: string
+  ) {
+    super(schema, vscode.TreeItemCollapsibleState.Collapsed);
+    this.contextValue = 'schema';
+    this.id = `schema:${connectionId}:${database}:${schema}`;
+    this.iconPath = new vscode.ThemeIcon('symbol-namespace');
+  }
+}
+
 export class TableTreeItem extends vscode.TreeItem {
   constructor(
     public readonly connectionId: string,
     public readonly database: string,
-    public readonly table: string
+    public readonly table: string,
+    public readonly schema?: string
   ) {
     super(table, vscode.TreeItemCollapsibleState.None);
     this.contextValue = 'table';
-    this.id = `table:${connectionId}:${database}:${table}`;
+    // schema is part of the id: same-named tables in two schemas must not
+    // collide on the TreeItem id or rendering breaks.
+    this.id = `table:${connectionId}:${database}:${schema ?? ''}:${table}`;
     this.iconPath = new vscode.ThemeIcon('table');
+    this.command = {
+      command: 'dbManager.openTable',
+      title: t('Open Table'),
+      arguments: [this]
+    };
+  }
+}
+
+export class ViewTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly connectionId: string,
+    public readonly database: string,
+    /** Kept as `table` so command handlers treat views and tables uniformly. */
+    public readonly table: string,
+    public readonly schema?: string
+  ) {
+    super(table, vscode.TreeItemCollapsibleState.None);
+    this.contextValue = 'view';
+    this.id = `view:${connectionId}:${database}:${schema ?? ''}:${table}`;
+    this.iconPath = new vscode.ThemeIcon('eye');
     this.command = {
       command: 'dbManager.openTable',
       title: t('Open Table'),

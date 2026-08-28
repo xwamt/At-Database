@@ -30,6 +30,34 @@ describe('buildUpdateCellStatement', () => {
     expect(statement.params).toEqual(['Alice', 7]);
   });
 
+  it('schema-qualifies postgresql updates', () => {
+    const statement = buildUpdateCellStatement({
+      driver: 'postgresql',
+      table: 'orders',
+      schema: 'sales',
+      column: 'status',
+      value: 'paid',
+      pk: { id: 3 },
+      allowedColumns: ['id', 'status']
+    });
+
+    expect(statement.sql).toBe('UPDATE "sales"."orders" SET "status" = $1 WHERE "id" = $2');
+  });
+
+  it('ignores schema on mysql updates', () => {
+    const statement = buildUpdateCellStatement({
+      driver: 'mysql',
+      table: 'orders',
+      schema: 'sales',
+      column: 'status',
+      value: 'paid',
+      pk: { id: 3 },
+      allowedColumns: ['id', 'status']
+    });
+
+    expect(statement.sql).toBe('UPDATE `orders` SET `status` = ? WHERE `id` = ?');
+  });
+
   it('rejects non-whitelisted column', () => {
     expect(() =>
       buildUpdateCellStatement({

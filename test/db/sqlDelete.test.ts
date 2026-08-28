@@ -24,6 +24,17 @@ describe('buildDeleteRowStatement', () => {
     expect(statement.params).toEqual([7]);
   });
 
+  it('schema-qualifies postgresql deletes', () => {
+    const statement = buildDeleteRowStatement({
+      driver: 'postgresql',
+      table: 'orders',
+      schema: 'sales',
+      pk: { id: 7 },
+      allowedColumns: ['id']
+    });
+    expect(statement.sql).toBe('DELETE FROM "sales"."orders" WHERE "id" = $1');
+  });
+
   it('rejects empty pk', () => {
     expect(() =>
       buildDeleteRowStatement({

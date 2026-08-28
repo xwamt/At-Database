@@ -9,7 +9,9 @@ import {
   RedisKeysFolder,
   RedisKeyTreeItem,
   RedisNamespaceFolderTreeItem,
-  TableTreeItem
+  SchemaTreeItem,
+  TableTreeItem,
+  ViewTreeItem
 } from '../../src/tree/TreeItems';
 
 describe('TreeItems and Context Menus', () => {
@@ -84,12 +86,42 @@ describe('TreeItems and Context Menus', () => {
   });
 
   it('creates TableTreeItem with bound openTable command', () => {
-    const item = new TableTreeItem('conn-pg-1', 'public_schema', 'users');
+    const item = new TableTreeItem('conn-pg-1', 'analytics_db', 'users');
     expect(item.label).toBe('users');
     expect(item.contextValue).toBe('table');
-    expect(item.id).toBe('table:conn-pg-1:public_schema:users');
+    expect(item.id).toBe('table:conn-pg-1:analytics_db::users');
+    expect(item.schema).toBeUndefined();
     expect(item.command?.command).toBe('dbManager.openTable');
     expect(item.command?.title).toBe('Open Table');
+    expect(item.command?.arguments).toEqual([item]);
+  });
+
+  it('keeps same-named tables in different schemas distinct via the id', () => {
+    const salesItem = new TableTreeItem('conn-pg-1', 'analytics_db', 'users', 'sales');
+    const hrItem = new TableTreeItem('conn-pg-1', 'analytics_db', 'users', 'hr');
+    expect(salesItem.schema).toBe('sales');
+    expect(salesItem.id).toBe('table:conn-pg-1:analytics_db:sales:users');
+    expect(hrItem.id).toBe('table:conn-pg-1:analytics_db:hr:users');
+    expect(salesItem.id).not.toBe(hrItem.id);
+  });
+
+  it('creates SchemaTreeItem as a collapsible schema node', () => {
+    const item = new SchemaTreeItem('conn-pg-1', 'analytics_db', 'sales');
+    expect(item.label).toBe('sales');
+    expect(item.contextValue).toBe('schema');
+    expect(item.id).toBe('schema:conn-pg-1:analytics_db:sales');
+    expect(item.collapsibleState).toBe(vscode.TreeItemCollapsibleState.Collapsed);
+    expect(item.command).toBeUndefined();
+  });
+
+  it('creates ViewTreeItem with view contextValue and the same openTable command', () => {
+    const item = new ViewTreeItem('conn-pg-1', 'analytics_db', 'active_users', 'sales');
+    expect(item.label).toBe('active_users');
+    expect(item.contextValue).toBe('view');
+    expect(item.id).toBe('view:conn-pg-1:analytics_db:sales:active_users');
+    expect(item.table).toBe('active_users');
+    expect(item.schema).toBe('sales');
+    expect(item.command?.command).toBe('dbManager.openTable');
     expect(item.command?.arguments).toEqual([item]);
   });
 

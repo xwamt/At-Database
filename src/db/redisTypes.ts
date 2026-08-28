@@ -32,12 +32,25 @@ export interface RedisKeyDetail {
   type: RedisValueType;
   value: RedisValue['value'];
   ttl: number;
+  /** True when a single value (string / hash field / element) exceeded the 256KB byte cap. */
   truncated: boolean;
   /** Present for string values that contain non-text bytes. */
   display?: RedisStringDisplay;
   byteLength?: number;
-  /** Total number of elements in the collection; may exceed the number of elements in `value` when truncated. */
+  /** Total number of elements in the collection; may exceed the number of elements in `value` when paginated. */
   elementCount?: number;
+  /**
+   * Cursor for the next page of collection elements, or `null` when all
+   * elements have been loaded. Hash/set use SCAN cursors, list/zset use a
+   * numeric offset, stream uses the last loaded entry id.
+   */
+  nextCursor?: string | null;
+}
+
+/** Pagination request for collection reads in {@link RedisKeyDetail}. */
+export interface RedisKeyPageRequest {
+  cursor?: string;
+  count?: number;
 }
 
 export interface RedisScanResult {

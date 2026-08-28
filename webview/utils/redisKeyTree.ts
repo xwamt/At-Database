@@ -1,3 +1,4 @@
+// MIRROR: keep in sync with src/db/redisKeyTree.ts — merge tracked in TASK-PROD-13
 export interface RedisKeyTreeNode {
   id: string;
   name: string;

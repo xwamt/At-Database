@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConnectionConfig } from '../config/schema';
 import type { ConnectionService } from '../db/ConnectionService';
-import type { RedisClient } from '../db/RedisClient';
+import { parseCommandTokens, type RedisClient } from '../db/RedisClient';
+import { classifyCliCommand } from '../db/redisCliGuard';
 import { RedisPubSubManager } from '../db/RedisPubSubManager';
-import type { RedisPubSubMessage, RedisValueType } from '../db/redisTypes';
+import type { RedisKeyDetail, RedisPubSubMessage, RedisValueType } from '../db/redisTypes';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
@@ -29,6 +30,15 @@ interface RedisMessage {
   message?: unknown;
   count?: unknown;
   command?: unknown;
+  delFields?: unknown;
+  op?: unknown;
+  values?: unknown;
+  index?: unknown;
+  members?: unknown;
+  entries?: unknown;
+  entryIds?: unknown;
+  head?: unknown;
+  ttl?: unknown;
 }
 
 const pubSubManager = new RedisPubSubManager();
@@ -110,6 +120,26 @@ export class RedisBrowserPanel {
       panel.webview.postMessage({ type: 'redisError', panelId, message });
     };
 
+    // Single serialization point for redisKeyDetail responses. `appended`
+    // marks continuation pages (RD-02); write-refreshes always send the first
+    // page with appended=false.
+    const postKeyDetail = (detail: RedisKeyDetail, appended: boolean): void => {
+      panel.webview.postMessage({
+        type: 'redisKeyDetail',
+        panelId,
+        key: detail.key,
+        keyType: detail.type,
+        value: detail.value,
+        ttl: detail.ttl,
+        truncated: detail.truncated,
+        display: detail.display,
+        byteLength: detail.byteLength,
+        elementCount: detail.elementCount,
+        nextCursor: detail.nextCursor ?? null,
+        appended
+      });
+    };
+
     // Pub/sub messages are micro-batched so a busy channel produces at most
     // one postMessage per flush window instead of one per message.
     let pubSubBuffer: RedisPubSubMessage[] = [];
@@ -189,25 +219,22 @@ export class RedisBrowserPanel {
           return;
         }
 
+        // First-page read used by every write-then-refresh branch.
+        const fetchFirstPageDetail = (key: string): Promise<RedisKeyDetail> =>
+          connectionService.withRedis(connectionId, (options) => redisClient.getKey(options, key), dbOptions);
+
         if (message.type === 'redisGet') {
           const key = String(message.key ?? '');
+          const cursor =
+            message.cursor !== undefined && message.cursor !== null ? String(message.cursor) : undefined;
+          const rawCount = Number(message.count);
+          const count = Number.isFinite(rawCount) && rawCount > 0 ? rawCount : undefined;
           const detail = await connectionService.withRedis(
             connectionId,
-            (options) => redisClient.getKey(options, key),
+            (options) => redisClient.getKey(options, key, { cursor, count }),
             dbOptions
           );
-          panel.webview.postMessage({
-            type: 'redisKeyDetail',
-            panelId,
-            key: detail.key,
-            keyType: detail.type,
-            value: detail.value,
-            ttl: detail.ttl,
-            truncated: detail.truncated,
-            display: detail.display,
-            byteLength: detail.byteLength,
-            elementCount: detail.elementCount
-          });
+          postKeyDetail(detail, cursor !== undefined);
           return;
         }
 
@@ -218,30 +245,17 @@ export class RedisBrowserPanel {
             postError('Invalid key type for redisSet');
             return;
           }
+          const delFields = Array.isArray(message.delFields)
+            ? message.delFields.map((field) => String(field ?? ''))
+            : [];
 
           await connectionService.withRedis(
             connectionId,
-            (options) => redisClient.setKey(options, key, parseSetValue(message.value, keyType), keyType),
+            (options) => redisClient.setKey(options, key, parseSetValue(message.value, keyType), keyType, delFields),
             dbOptions
           );
 
-          const detail = await connectionService.withRedis(
-            connectionId,
-            (options) => redisClient.getKey(options, key),
-            dbOptions
-          );
-          panel.webview.postMessage({
-            type: 'redisKeyDetail',
-            panelId,
-            key: detail.key,
-            keyType: detail.type,
-            value: detail.value,
-            ttl: detail.ttl,
-            truncated: detail.truncated,
-            display: detail.display,
-            byteLength: detail.byteLength,
-            elementCount: detail.elementCount
-          });
+          postKeyDetail(await fetchFirstPageDetail(key), false);
           return;
         }
 
@@ -257,23 +271,63 @@ export class RedisBrowserPanel {
             dbOptions
           );
 
-          const detail = await connectionService.withRedis(
+          postKeyDetail(await fetchFirstPageDetail(key), false);
+          return;
+        }
+
+        if (message.type === 'redisMutate') {
+          const key = String(message.key ?? '');
+          const op = String(message.op ?? '');
+          const executed = await executeRedisMutation(
+            { connectionService, redisClient, connectionId, dbOptions },
+            key,
+            op,
+            message
+          );
+          if (executed === 'invalid') {
+            postError(`Invalid redisMutate operation: ${op}`);
+            return;
+          }
+          if (executed === 'cancelled') {
+            return;
+          }
+          postKeyDetail(await fetchFirstPageDetail(key), false);
+          return;
+        }
+
+        if (message.type === 'redisCreateKey') {
+          const key = String(message.key ?? '');
+          const keyType = parseCreateKeyType(message.keyType);
+          if (!key) {
+            postError('Key name required');
+            return;
+          }
+          if (!keyType) {
+            postError('Invalid key type for redisCreateKey');
+            return;
+          }
+          const rawTtl = Number(message.ttl);
+          const ttlSeconds = Number.isFinite(rawTtl) && rawTtl > 0 ? Math.floor(rawTtl) : undefined;
+
+          await connectionService.withRedis(
             connectionId,
-            (options) => redisClient.getKey(options, key),
+            (options) =>
+              redisClient.createKey(options, key, keyType, parseCreateKeyValue(message.value, keyType), ttlSeconds),
             dbOptions
           );
-          panel.webview.postMessage({
-            type: 'redisKeyDetail',
-            panelId,
-            key: detail.key,
-            keyType: detail.type,
-            value: detail.value,
-            ttl: detail.ttl,
-            truncated: detail.truncated,
-            display: detail.display,
-            byteLength: detail.byteLength,
-            elementCount: detail.elementCount
-          });
+
+          postKeyDetail(await fetchFirstPageDetail(key), false);
+          return;
+        }
+
+        if (message.type === 'redisPersist') {
+          const key = String(message.key ?? '');
+          await connectionService.withRedis(
+            connectionId,
+            (options) => redisClient.persist(options, key),
+            dbOptions
+          );
+          postKeyDetail(await fetchFirstPageDetail(key), false);
           return;
         }
 
@@ -341,29 +395,33 @@ export class RedisBrowserPanel {
             return;
           }
 
+          if (seconds === 0) {
+            // EXPIRE 0 deletes the key immediately: confirm like a delete, and
+            // skip the getKey refresh (the key is gone, it would just error).
+            const confirmed = await vscode.window.showWarningMessage(
+              t('Setting TTL to 0 deletes key "{key}" immediately. Continue?', { key }),
+              { modal: true },
+              t('Delete')
+            );
+            if (confirmed !== t('Delete')) {
+              return;
+            }
+            await connectionService.withRedis(
+              connectionId,
+              (options) => redisClient.setTtl(options, key, 0),
+              dbOptions
+            );
+            panel.webview.postMessage({ type: 'redisKeyDeleted', panelId, key });
+            return;
+          }
+
           await connectionService.withRedis(
             connectionId,
             (options) => redisClient.setTtl(options, key, seconds),
             dbOptions
           );
 
-          const detail = await connectionService.withRedis(
-            connectionId,
-            (options) => redisClient.getKey(options, key),
-            dbOptions
-          );
-          panel.webview.postMessage({
-            type: 'redisKeyDetail',
-            panelId,
-            key: detail.key,
-            keyType: detail.type,
-            value: detail.value,
-            ttl: detail.ttl,
-            truncated: detail.truncated,
-            display: detail.display,
-            byteLength: detail.byteLength,
-            elementCount: detail.elementCount
-          });
+          postKeyDetail(await fetchFirstPageDetail(key), false);
           return;
         }
 
@@ -383,6 +441,9 @@ export class RedisBrowserPanel {
             (options) => redisClient.deleteKey(options, key),
             dbOptions
           );
+          // The webview removes the key from its list only after this
+          // confirmation round-trip, so a cancelled dialog leaves the UI intact.
+          panel.webview.postMessage({ type: 'redisKeyDeleted', panelId, key });
           return;
         }
 
@@ -418,6 +479,47 @@ export class RedisBrowserPanel {
 
         if (message.type === 'redisExecuteCli') {
           const rawCommand = String(message.command ?? '');
+          const verdict = classifyCliCommand(parseCommandTokens(rawCommand));
+
+          if (verdict.kind === 'reject') {
+            // Never touches Redis: these commands would pollute or block the
+            // shared pooled connection.
+            panel.webview.postMessage({
+              type: 'redisCliResult',
+              panelId,
+              command: rawCommand,
+              result: `(blocked) ${verdict.reason}`,
+              durationMs: 0,
+              isError: true
+            });
+            return;
+          }
+
+          if (verdict.kind === 'confirm') {
+            const runLabel = t('Run');
+            const confirmed = await vscode.window.showWarningMessage(
+              t('Run "{cmd}" on {label}? {reason}', {
+                cmd: rawCommand,
+                label: connection.label,
+                reason: verdict.reason
+              }),
+              { modal: true },
+              runLabel
+            );
+            if (confirmed !== runLabel) {
+              panel.webview.postMessage({
+                type: 'redisCliResult',
+                panelId,
+                command: rawCommand,
+                result: '(cancelled)',
+                durationMs: 0,
+                isError: false,
+                cancelled: true
+              });
+              return;
+            }
+          }
+
           const startTime = Date.now();
           const result = await connectionService.withRedis(
             connectionId,
@@ -458,6 +560,176 @@ function parseKeyType(value: unknown): 'string' | 'hash' | undefined {
     return value;
   }
   return undefined;
+}
+
+function parseCreateKeyType(value: unknown): RedisValueType | undefined {
+  if (
+    value === 'string' ||
+    value === 'hash' ||
+    value === 'list' ||
+    value === 'set' ||
+    value === 'zset' ||
+    value === 'stream'
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseCreateKeyValue(
+  value: unknown,
+  keyType: RedisValueType
+): string | string[] | Record<string, string> | Array<{ member: string; score: number }> {
+  if (keyType === 'string') {
+    return typeof value === 'string' ? value : String(value ?? '');
+  }
+  if (keyType === 'hash' || keyType === 'stream') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new Error(`Field-value pairs required for ${keyType} keys`);
+    }
+    const record: Record<string, string> = {};
+    for (const [field, fieldValue] of Object.entries(value as Record<string, unknown>)) {
+      record[field] = String(fieldValue ?? '');
+    }
+    return record;
+  }
+  if (keyType === 'list' || keyType === 'set') {
+    if (!Array.isArray(value)) {
+      throw new Error(`Element list required for ${keyType} keys`);
+    }
+    return value.map((entry) => String(entry ?? ''));
+  }
+  // zset
+  if (!Array.isArray(value)) {
+    throw new Error('Member/score entries required for zset keys');
+  }
+  return value.map((entry) => {
+    const item = entry as { member?: unknown; score?: unknown };
+    return { member: String(item.member ?? ''), score: Number(item.score ?? 0) };
+  });
+}
+
+const MUTATION_DELETE_OPS = new Set(['lremIndex', 'srem', 'zrem', 'xdel', 'hdel']);
+
+interface RedisMutationContext {
+  connectionService: ConnectionService;
+  redisClient: RedisClient;
+  connectionId: string;
+  dbOptions: { database: string } | undefined;
+}
+
+/**
+ * Executes one element-level mutation (RD-04). Delete-type ops go through a
+ * modal confirmation first, matching the redisDelete flow.
+ */
+async function executeRedisMutation(
+  context: RedisMutationContext,
+  key: string,
+  op: string,
+  message: RedisMessage
+): Promise<'ok' | 'cancelled' | 'invalid'> {
+  const { connectionService, redisClient, connectionId, dbOptions } = context;
+
+  const asStrings = (value: unknown): string[] =>
+    Array.isArray(value) ? value.map((entry) => String(entry ?? '')) : [];
+
+  let run: ((options: Parameters<RedisClient['getKey']>[0]) => Promise<void>) | undefined;
+
+  switch (op) {
+    case 'lpush':
+    case 'rpush': {
+      const values = asStrings(message.values);
+      run = (options) => redisClient.listPush(options, key, values, op === 'lpush');
+      break;
+    }
+    case 'lset': {
+      const index = Number(message.index);
+      const value = String(message.value ?? '');
+      if (!Number.isInteger(index)) {
+        return 'invalid';
+      }
+      run = (options) => redisClient.listSet(options, key, index, value);
+      break;
+    }
+    case 'lremIndex': {
+      const index = Number(message.index);
+      if (!Number.isInteger(index)) {
+        return 'invalid';
+      }
+      run = (options) => redisClient.listRemoveAt(options, key, index);
+      break;
+    }
+    case 'sadd': {
+      const members = asStrings(message.members);
+      run = (options) => redisClient.setAdd(options, key, members);
+      break;
+    }
+    case 'srem': {
+      const members = asStrings(message.members);
+      run = (options) => redisClient.setRemove(options, key, members);
+      break;
+    }
+    case 'zadd': {
+      const rawEntries = Array.isArray(message.entries) ? message.entries : [];
+      const entries = rawEntries.map((entry) => {
+        const item = entry as { member?: unknown; score?: unknown };
+        return { member: String(item.member ?? ''), score: Number(item.score ?? 0) };
+      });
+      run = (options) => redisClient.zsetAdd(options, key, entries);
+      break;
+    }
+    case 'zrem': {
+      const members = asStrings(message.members);
+      run = (options) => redisClient.zsetRemove(options, key, members);
+      break;
+    }
+    case 'xdel': {
+      const entryIds = asStrings(message.entryIds);
+      run = (options) => redisClient.streamDelete(options, key, entryIds);
+      break;
+    }
+    case 'hset': {
+      const fields = message.fields;
+      if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+        return 'invalid';
+      }
+      const record: Record<string, string> = {};
+      for (const [field, fieldValue] of Object.entries(fields as Record<string, unknown>)) {
+        record[field] = String(fieldValue ?? '');
+      }
+      run = (options) => redisClient.setKey(options, key, record, 'hash');
+      break;
+    }
+    case 'hdel': {
+      const fields = asStrings(message.fields);
+      if (fields.length === 0) {
+        return 'invalid';
+      }
+      run = (options) => redisClient.setKey(options, key, {}, 'hash', fields);
+      break;
+    }
+    default:
+      return 'invalid';
+  }
+
+  if (run === undefined) {
+    return 'invalid';
+  }
+
+  if (MUTATION_DELETE_OPS.has(op)) {
+    const confirmed = await vscode.window.showWarningMessage(
+      t('Remove the selected element(s) from "{key}"?', { key }),
+      { modal: true },
+      t('Delete')
+    );
+    if (confirmed !== t('Delete')) {
+      return 'cancelled';
+    }
+  }
+
+  const runMutation = run;
+  await connectionService.withRedis(connectionId, (options) => runMutation(options), dbOptions);
+  return 'ok';
 }
 
 function parseSetValue(

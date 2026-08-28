@@ -18,5 +18,10 @@
   "atDatabase.command.importCsv.title": "Import CSV",
   "atDatabase.command.compareSchema.title": "Compare Schema (Diff)",
   "atDatabase.command.installMcpConfig.title": "Install AT Series MCP Configuration",
-  "atDatabase.command.uninstallAtSeriesMcpConfig.title": "Uninstall AT Series MCP Configuration"
+  "atDatabase.command.uninstallAtSeriesMcpConfig.title": "Uninstall AT Series MCP Configuration",
+  "atDatabase.viewsWelcome.empty": "No database connections yet.\n[Add Connection](command:dbManager.addConnection)\nSupports PostgreSQL, MySQL and Redis, with optional SSH tunneling.",
+  "atDatabase.config.queryTimeoutMs": "Query execution timeout in milliseconds for SQL panels (1000-600000).",
+  "atDatabase.config.maxRows": "Maximum number of rows returned when a SELECT statement has no LIMIT (1-100000).",
+  "atDatabase.config.mcpAutoStart": "Automatically start the MCP Bridge server when the extension activates. Disable to start it manually via the AT Database commands.",
+  "atDatabase.config.mcpAllowWrite": "Allow MCP agents to execute write statements (INSERT/UPDATE/DELETE/DDL) through the db_execute_query tool. Off by default: agents can only read."
 }

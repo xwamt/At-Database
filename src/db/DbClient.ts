@@ -25,24 +25,57 @@ export interface DbConnectOptions {
   pooledDatabase?: string;
 }
 
+/** One relation returned by `listTables`: base tables and views. */
+export interface TableRelation {
+  name: string;
+  type: 'table' | 'view';
+}
+
 export interface DbClient {
   testConnection(options: DbConnectOptions): Promise<void>;
   executeQuery(options: DbConnectOptions, sql: string, params?: unknown[]): Promise<QueryResult>;
   executeUpdate(options: DbConnectOptions, sql: string, params: unknown[]): Promise<number>;
   executeTransaction(options: DbConnectOptions, statements: SqlStatement[]): Promise<void>;
   listDatabases(options: DbConnectOptions): Promise<string[]>;
-  listTables(options: DbConnectOptions, database: string): Promise<string[]>;
+  /**
+   * Lists schemas of one database. PostgreSQL: real namespaces with `public`
+   * first; MySQL: the database itself (schema === database).
+   */
+  listSchemas(options: DbConnectOptions, database: string): Promise<string[]>;
+  listTables(
+    options: DbConnectOptions,
+    database: string,
+    schema?: string
+  ): Promise<TableRelation[]>;
   listColumns(
     options: DbConnectOptions,
     database: string,
-    table: string
+    table: string,
+    schema?: string
   ): Promise<Array<{ name: string; dataType: string }>>;
-  isView(options: DbConnectOptions, database: string, table: string): Promise<boolean>;
+  isView(
+    options: DbConnectOptions,
+    database: string,
+    table: string,
+    schema?: string
+  ): Promise<boolean>;
   getTableStructure(
     options: DbConnectOptions,
     database: string,
-    table: string
+    table: string,
+    schema?: string
   ): Promise<TableStructure>;
+  /**
+   * Fetches the structures of every base table in one schema (PostgreSQL) /
+   * database (MySQL) with a fixed number of bulk queries. Structures exclude
+   * `ddl` and `tableDetails`. Must run through the driver session directly
+   * (never `executeQuery`, whose guard caps result sets at 1000 rows).
+   */
+  listTableStructures(
+    options: DbConnectOptions,
+    database: string,
+    schema?: string
+  ): Promise<Map<string, TableStructure>>;
 }
 
 export function createDbClient(driver: SupportedDriver): DbClient {

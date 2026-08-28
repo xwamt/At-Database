@@ -32,4 +32,16 @@ describe('buildGridCommitStatements', () => {
       params: [9]
     });
   });
+
+  it('schema-qualifies statements for postgresql', () => {
+    const statements = buildGridCommitStatements({
+      driver: 'postgresql',
+      table: 'orders',
+      schema: 'sales',
+      allowedColumns: ['id', 'name'],
+      changes: [{ type: 'delete', rowIndex: 0, pk: { id: 4 } }]
+    });
+
+    expect(statements[0]?.sql).toBe('DELETE FROM "sales"."orders" WHERE "id" = $1');
+  });
 });

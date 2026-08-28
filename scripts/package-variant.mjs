@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { access, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 const variant = process.argv[2];
@@ -122,6 +123,8 @@ for (const locale of ['zh-cn', 'zh-hans', 'zh']) {
 await cp(join(root, '.vscodeignore'), join(stage, '.vscodeignore'));
 await writeFile(join(stage, 'package.json'), `${JSON.stringify(createPackagedManifest(manifest), null, 2)}\n`, 'utf8');
 await cp(join(root, 'README.md'), join(stage, 'README.md'));
+await cp(join(root, 'CHANGELOG.md'), join(stage, 'CHANGELOG.md'));
+await cp(join(root, 'NOTICE'), join(stage, 'NOTICE'));
 await cp(join(root, 'LICENSE'), join(stage, 'LICENSE')).catch(() => {});
 
 const install = spawnSync(
@@ -144,29 +147,14 @@ try {
   }
 }
 
-import { existsSync } from 'node:fs';
-
-const candidateVsceBins = [
-  join(root, 'node_modules', '@vscode', 'vsce', 'vsce'),
-  join(root, 'node_modules', '.bin', 'vsce'),
-  join(root, '..', 'node_modules', '@vscode', 'vsce', 'vsce'),
-  join(root, '..', 'node_modules', '.bin', 'vsce'),
-  join(root, '..', 'at-jumpserver-series', 'node_modules', '@vscode', 'vsce', 'vsce'),
-  join(root, '..', 'at-jumpserver-series', 'node_modules', '.bin', 'vsce')
-];
-
-const vsceBin = candidateVsceBins.find((bin) => existsSync(bin));
-if (!vsceBin) {
-  throw new Error('Could not locate @vscode/vsce binary in node_modules or sibling workspace directories.');
-}
+const require = createRequire(import.meta.url);
+const vsceBin = require.resolve('@vscode/vsce/vsce');
 
 const result = spawnSync(
   process.execPath,
   [
     vsceBin,
     'package',
-    '--skip-license',
-    '--allow-missing-repository',
     '--no-rewrite-relative-links'
   ],
   { cwd: stage, stdio: 'inherit' }

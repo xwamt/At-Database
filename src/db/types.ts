@@ -28,6 +28,12 @@ export interface TableStructure {
     nullable: boolean;
     defaultValue?: string;
     comment?: string;
+    /**
+     * Complete, executable type text (PostgreSQL `format_type()`), e.g.
+     * `character varying(255)`. `dataType` keeps the information_schema
+     * canonical name because SchemaDiff and binary-type detection compare it.
+     */
+    formattedType?: string;
   }>;
   indexes: Array<{
     name: string;
@@ -40,6 +46,8 @@ export interface TableStructure {
     columns: string[];
     referencedTable: string;
     referencedColumns: string[];
+    /** Schema of the referenced table (PostgreSQL only). */
+    referencedSchema?: string;
   }>;
   primaryKeyColumns: string[];
   tableDetails?: TableDetails;

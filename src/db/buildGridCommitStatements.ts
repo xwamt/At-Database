@@ -15,6 +15,7 @@ export interface BuildGridCommitStatementsInput {
   table: string;
   allowedColumns: string[];
   changes: PendingGridChange[];
+  schema?: string;
 }
 
 export function buildGridCommitStatements(input: BuildGridCommitStatementsInput): SqlStatement[] {
@@ -31,7 +32,8 @@ export function buildGridCommitStatements(input: BuildGridCommitStatementsInput)
             column,
             value,
             pk,
-            allowedColumns: input.allowedColumns
+            allowedColumns: input.allowedColumns,
+            schema: input.schema
           })
         );
       }
@@ -41,12 +43,13 @@ export function buildGridCommitStatements(input: BuildGridCommitStatementsInput)
     if (change.type === 'insert') {
       const values = ensureRecord(change.values, 'Insert row is missing values');
       statements.push(
-        buildInsertRowStatement({
-          driver: input.driver,
-          table: input.table,
-          values,
-          allowedColumns: input.allowedColumns
-        })
+          buildInsertRowStatement({
+            driver: input.driver,
+            table: input.table,
+            values,
+            allowedColumns: input.allowedColumns,
+            schema: input.schema
+          })
       );
       continue;
     }
@@ -54,12 +57,13 @@ export function buildGridCommitStatements(input: BuildGridCommitStatementsInput)
     if (change.type === 'delete') {
       const pk = ensureRecord(change.pk, 'Delete row is missing primary key values');
       statements.push(
-        buildDeleteRowStatement({
-          driver: input.driver,
-          table: input.table,
-          pk,
-          allowedColumns: input.allowedColumns
-        })
+          buildDeleteRowStatement({
+            driver: input.driver,
+            table: input.table,
+            pk,
+            allowedColumns: input.allowedColumns,
+            schema: input.schema
+          })
       );
     }
   }

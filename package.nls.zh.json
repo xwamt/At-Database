@@ -18,5 +18,10 @@
   "atDatabase.command.importCsv.title": "导入 CSV 数据",
   "atDatabase.command.compareSchema.title": "对比数据库结构 (Schema Diff)",
   "atDatabase.command.installMcpConfig.title": "安装 AT 系列 MCP 配置",
-  "atDatabase.command.uninstallAtSeriesMcpConfig.title": "卸载 AT 系列 MCP 配置"
+  "atDatabase.command.uninstallAtSeriesMcpConfig.title": "卸载 AT 系列 MCP 配置",
+  "atDatabase.viewsWelcome.empty": "还没有数据库连接。\n[新建连接](command:dbManager.addConnection)\n支持 PostgreSQL、MySQL 与 Redis,可选 SSH 隧道。",
+  "atDatabase.config.queryTimeoutMs": "SQL 面板查询执行超时时间(毫秒,1000-600000)。",
+  "atDatabase.config.maxRows": "SELECT 语句未带 LIMIT 时返回的最大行数(1-100000)。",
+  "atDatabase.config.mcpAutoStart": "扩展激活时自动启动 MCP Bridge 服务。关闭后可通过 AT Database 命令手动管理。",
+  "atDatabase.config.mcpAllowWrite": "允许 MCP Agent 通过 db_execute_query 工具执行写入语句(INSERT/UPDATE/DELETE/DDL)。默认关闭:Agent 仅可读取。"
 }

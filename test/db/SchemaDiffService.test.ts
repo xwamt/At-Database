@@ -1,188 +1,259 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SchemaDiffService } from '../../src/db/diff/SchemaDiffService';
-import type { DbClient } from '../../src/db/DbClient';
+import type { DbClient, TableRelation } from '../../src/db/DbClient';
 import type { ConnectionService } from '../../src/db/ConnectionService';
 import type { TableStructure } from '../../src/db/types';
 
+function structure(overrides: Partial<TableStructure>): TableStructure {
+  return { columns: [], indexes: [], foreignKeys: [], primaryKeyColumns: [], ...overrides };
+}
+
+function passThroughConnectionService(): ConnectionService {
+  return {
+    withSql: vi.fn(async (_id: string, fn: (opt: unknown) => unknown) => fn({ connId: _id }))
+  } as unknown as ConnectionService;
+}
+
 describe('SchemaDiffService', () => {
-  it('detects added, removed, and modified tables with column and index changes', async () => {
-    // Bulk information_schema-shaped metadata (MySQL: one row per column /
-    // per index column), keyed by the database passed as the query parameter.
-    const columnsByDb: Record<string, Array<Record<string, unknown>>> = {
+  it('detects added, removed, and modified tables from one bulk fetch per side (mysql)', async () => {
+    const relationsByDb: Record<string, TableRelation[]> = {
       src_db: [
-        { table_name: 'users', column_name: 'id', data_type: 'int', is_nullable: 'NO', column_default: null },
-        { table_name: 'users', column_name: 'email', data_type: 'varchar(255)', is_nullable: 'NO', column_default: "''" },
-        { table_name: 'users', column_name: 'new_col', data_type: 'text', is_nullable: 'YES', column_default: null },
-        { table_name: 'src_only_table', column_name: 'id', data_type: 'int', is_nullable: 'NO', column_default: null }
+        { name: 'users', type: 'table' },
+        { name: 'src_only_table', type: 'table' },
+        { name: 'v_users', type: 'view' }
       ],
       tgt_db: [
-        { table_name: 'users', column_name: 'id', data_type: 'int', is_nullable: 'NO', column_default: null },
-        { table_name: 'users', column_name: 'email', data_type: 'varchar(100)', is_nullable: 'YES', column_default: null },
-        { table_name: 'users', column_name: 'old_col', data_type: 'int', is_nullable: 'YES', column_default: null },
-        { table_name: 'tgt_only_table', column_name: 'id', data_type: 'int', is_nullable: 'NO', column_default: null }
+        { name: 'users', type: 'table' },
+        { name: 'tgt_only_table', type: 'table' }
       ]
     };
 
-    const indexesByDb: Record<string, Array<Record<string, unknown>>> = {
-      src_db: [
-        { table_name: 'users', index_name: 'PRIMARY', non_unique: 0, column_name: 'id' },
-        { table_name: 'users', index_name: 'idx_email', non_unique: 0, column_name: 'email' }
-      ],
-      tgt_db: [
-        { table_name: 'users', index_name: 'PRIMARY', non_unique: 0, column_name: 'id' },
-        { table_name: 'users', index_name: 'idx_old', non_unique: 1, column_name: 'old_col' }
-      ]
+    const structuresByDb: Record<string, Map<string, TableStructure>> = {
+      src_db: new Map([
+        [
+          'users',
+          structure({
+            columns: [
+              { name: 'id', dataType: 'int', nullable: false },
+              { name: 'email', dataType: 'varchar(255)', nullable: false, defaultValue: "''" },
+              { name: 'new_col', dataType: 'text', nullable: true }
+            ],
+            indexes: [
+              { name: 'PRIMARY', columns: ['id'], unique: true, primary: true },
+              { name: 'idx_email', columns: ['email'], unique: true }
+            ],
+            primaryKeyColumns: ['id']
+          })
+        ],
+        [
+          'src_only_table',
+          structure({
+            columns: [{ name: 'id', dataType: 'int', nullable: false }],
+            primaryKeyColumns: ['id']
+          })
+        ]
+      ]),
+      tgt_db: new Map([
+        [
+          'users',
+          structure({
+            columns: [
+              { name: 'id', dataType: 'int', nullable: false },
+              { name: 'email', dataType: 'varchar(100)', nullable: true },
+              { name: 'old_col', dataType: 'int', nullable: true }
+            ],
+            indexes: [
+              { name: 'PRIMARY', columns: ['id'], unique: true, primary: true },
+              { name: 'idx_old', columns: ['old_col'], unique: false }
+            ],
+            primaryKeyColumns: ['id']
+          })
+        ]
+      ])
     };
 
     const mockClient: DbClient = {
-      listTables: vi.fn().mockImplementation((_opt, db) => {
-        if (db === 'src_db') return Promise.resolve(['users', 'src_only_table']);
-        return Promise.resolve(['users', 'tgt_only_table']);
-      }),
-      executeQuery: vi.fn().mockImplementation((_opt, sql: string, params?: unknown[]) => {
-        const db = String(params?.[0] ?? '');
-        let rows: Array<Record<string, unknown>> = [];
-        if (sql.includes('information_schema.columns')) {
-          rows = columnsByDb[db] ?? [];
-        } else if (sql.includes('information_schema.statistics')) {
-          rows = indexesByDb[db] ?? [];
-        }
-        return Promise.resolve({ columns: [], rows, rowCount: rows.length, truncated: false });
-      }),
+      listTables: vi.fn().mockImplementation((_opt, db: string) =>
+        Promise.resolve(relationsByDb[db] ?? [])
+      ),
+      listTableStructures: vi.fn().mockImplementation((_opt, db: string) =>
+        Promise.resolve(structuresByDb[db] ?? new Map())
+      ),
       getTableStructure: vi.fn().mockImplementation((_opt, _db, tbl) => {
         if (tbl === 'src_only_table') {
-          return Promise.resolve({
-            columns: [{ name: 'id', dataType: 'int', nullable: false }],
-            indexes: [],
-            foreignKeys: [],
-            primaryKeyColumns: ['id'],
-            ddl: 'CREATE TABLE `src_only_table` (`id` int)'
-          });
+          return Promise.resolve(
+            structure({
+              columns: [{ name: 'id', dataType: 'int', nullable: false }],
+              primaryKeyColumns: ['id'],
+              ddl: 'CREATE TABLE `src_only_table` (`id` int)'
+            })
+          );
         }
         throw new Error(`Unexpected per-table structure fetch for ${tbl}`);
       })
     } as any;
 
-    const mockConnectionService = {
-      withSql: vi.fn(async (_id, fn) => fn({} as any))
-    } as unknown as ConnectionService;
-
-    const service = new SchemaDiffService(mockConnectionService, () => mockClient);
+    const service = new SchemaDiffService(passThroughConnectionService(), () => mockClient);
     const result = await service.compareSchemas('c1', 'src_db', 'c2', 'tgt_db', 'mysql');
 
-    expect(result.tables).toHaveLength(3); // src_only_table, tgt_only_table, users
+    // Views are excluded from the diff entirely.
+    expect(result.tables.map((t) => t.tableName).sort()).toEqual([
+      'src_only_table',
+      'tgt_only_table',
+      'users'
+    ]);
 
     const srcOnly = result.tables.find((t) => t.tableName === 'src_only_table');
     expect(srcOnly?.type).toBe('added');
-    expect(srcOnly?.migrationSql[0]).toContain('CREATE TABLE `src_only_table`');
+    // ddlWithTrailingSemicolon adds exactly one semicolon.
+    expect(srcOnly?.migrationSql[0]).toBe('CREATE TABLE `src_only_table` (`id` int);');
 
     const tgtOnly = result.tables.find((t) => t.tableName === 'tgt_only_table');
     expect(tgtOnly?.type).toBe('removed');
-    expect(tgtOnly?.migrationSql[0]).toContain('DROP TABLE `tgt_only_table`');
+    expect(tgtOnly?.migrationSql[0]).toBe('DROP TABLE `tgt_only_table`;');
 
     const usersDiff = result.tables.find((t) => t.tableName === 'users');
     expect(usersDiff?.type).toBe('modified');
-
-    const addedCol = usersDiff?.columns.find((c) => c.name === 'new_col');
-    expect(addedCol?.type).toBe('added');
-
-    const removedCol = usersDiff?.columns.find((c) => c.name === 'old_col');
-    expect(removedCol?.type).toBe('removed');
-
-    const modifiedCol = usersDiff?.columns.find((c) => c.name === 'email');
-    expect(modifiedCol?.type).toBe('modified');
+    expect(usersDiff?.columns.find((c) => c.name === 'new_col')?.type).toBe('added');
+    expect(usersDiff?.columns.find((c) => c.name === 'old_col')?.type).toBe('removed');
+    expect(usersDiff?.columns.find((c) => c.name === 'email')?.type).toBe('modified');
 
     expect(result.migrationSql).toContain('ALTER TABLE `users` ADD COLUMN `new_col`');
     expect(result.migrationSql).toContain('ALTER TABLE `users` DROP COLUMN `old_col`');
     expect(result.migrationSql).toContain('ALTER TABLE `users` MODIFY COLUMN `email`');
+    expect(result.migrationSql).not.toContain(';;');
 
-    // The batch path must NOT call getTableStructure per table -- only once
-    // for the added table (DDL fetch).
+    // Constant round-trips: one bulk structure fetch per side; per-table
+    // getTableStructure only for the added table's SHOW CREATE TABLE DDL.
+    expect(mockClient.listTableStructures).toHaveBeenCalledTimes(2);
     expect(mockClient.getTableStructure).toHaveBeenCalledTimes(1);
-    expect(mockClient.getTableStructure).toHaveBeenCalledWith(expect.anything(), 'src_db', 'src_only_table');
-
-    // 3 bulk metadata queries per side.
-    expect(mockClient.executeQuery).toHaveBeenCalledTimes(6);
+    expect(mockClient.getTableStructure).toHaveBeenCalledWith(
+      expect.anything(),
+      'src_db',
+      'src_only_table',
+      undefined
+    );
   });
 
-  it('assembles postgresql bulk metadata (aggregated index/fk rows) without per-table fetches', async () => {
-    const columnsByConn: Record<string, Array<Record<string, unknown>>> = {
-      'c-src': [
-        { table_name: 'articles', column_name: 'id', data_type: 'integer', is_nullable: 'NO', column_default: null },
-        { table_name: 'articles', column_name: 'title', data_type: 'varchar(200)', is_nullable: 'NO', column_default: null }
-      ],
-      'c-tgt': [
-        { table_name: 'articles', column_name: 'id', data_type: 'integer', is_nullable: 'NO', column_default: null },
-        { table_name: 'articles', column_name: 'title', data_type: 'text', is_nullable: 'YES', column_default: null }
-      ]
-    };
+  it('keeps the MySQL fallback comment when the added table has no DDL', async () => {
+    const mockClient: DbClient = {
+      listTables: vi.fn().mockImplementation((_opt, db: string) =>
+        Promise.resolve(db === 'src' ? [{ name: 'lonely', type: 'table' }] : [])
+      ),
+      listTableStructures: vi.fn().mockImplementation((_opt, db: string) =>
+        Promise.resolve(
+          db === 'src' ? new Map([['lonely', structure({})]]) : new Map<string, TableStructure>()
+        )
+      ),
+      getTableStructure: vi.fn().mockResolvedValue(structure({}))
+    } as any;
 
-    const indexesByConn: Record<string, Array<Record<string, unknown>>> = {
-      'c-src': [
-        { table_name: 'articles', index_name: 'articles_pkey', is_unique: true, is_primary: true, column_names: ['id'] },
-        { table_name: 'articles', index_name: 'idx_title', is_unique: false, is_primary: false, column_names: ['title'] }
-      ],
-      'c-tgt': [
-        { table_name: 'articles', index_name: 'articles_pkey', is_unique: true, is_primary: true, column_names: ['id'] }
-      ]
-    };
+    const service = new SchemaDiffService(passThroughConnectionService(), () => mockClient);
+    const result = await service.compareSchemas('c1', 'src', 'c2', 'tgt', 'mysql');
 
-    const fksByConn: Record<string, Array<Record<string, unknown>>> = {
-      'c-src': [
-        {
-          table_name: 'articles',
-          constraint_name: 'fk_author',
-          columns: ['author_id'],
-          referenced_table: 'authors',
-          referenced_columns: ['id']
-        }
-      ],
-      'c-tgt': []
+    expect(result.tables[0]?.migrationSql[0]).toBe('-- Create table lonely');
+  });
+
+  it('qualifies every postgresql statement with the schema and synthesizes added-table DDL locally', async () => {
+    const structuresByConn: Record<string, Map<string, TableStructure>> = {
+      'c-src': new Map([
+        [
+          'src_only',
+          structure({
+            columns: [
+              { name: 'id', dataType: 'bigint', formattedType: 'bigint', nullable: false }
+            ],
+            indexes: [{ name: 'src_only_pkey', columns: ['id'], unique: true, primary: true }],
+            primaryKeyColumns: ['id']
+          })
+        ],
+        [
+          'users',
+          structure({
+            columns: [{ name: 'id', dataType: 'integer', nullable: false }],
+            indexes: [{ name: 'idx_email', columns: ['email'], unique: true }]
+          })
+        ]
+      ]),
+      'c-tgt': new Map([
+        [
+          'users',
+          structure({
+            columns: [{ name: 'id', dataType: 'integer', nullable: false }],
+            indexes: [{ name: 'idx_email', columns: ['email', 'tenant_id'], unique: false }]
+          })
+        ],
+        ['old_t', structure({ columns: [{ name: 'id', dataType: 'integer', nullable: false }] })]
+      ])
     };
 
     const mockClient: DbClient = {
-      listTables: vi.fn().mockResolvedValue(['articles']),
-      executeQuery: vi.fn().mockImplementation((opt: { connId?: string }, sql: string) => {
-        const connId = String(opt.connId ?? '');
-        let rows: Array<Record<string, unknown>> = [];
-        if (sql.includes('information_schema.columns')) {
-          rows = columnsByConn[connId] ?? [];
-        } else if (sql.includes('pg_index')) {
-          rows = indexesByConn[connId] ?? [];
-        } else if (sql.includes('constraint_column_usage')) {
-          rows = fksByConn[connId] ?? [];
-        }
-        return Promise.resolve({ columns: [], rows, rowCount: rows.length, truncated: false });
+      listTables: vi.fn().mockImplementation((opt: { connId?: string }, _db, schema) => {
+        expect(schema).toBe('sales');
+        const names = Array.from(structuresByConn[String(opt.connId)]?.keys() ?? []);
+        return Promise.resolve(names.map((name) => ({ name, type: 'table' as const })));
+      }),
+      listTableStructures: vi.fn().mockImplementation((opt: { connId?: string }, _db, schema) => {
+        expect(schema).toBe('sales');
+        return Promise.resolve(structuresByConn[String(opt.connId)] ?? new Map());
       }),
       getTableStructure: vi.fn()
     } as any;
 
-    const mockConnectionService = {
-      withSql: vi.fn(async (id: string, fn: (opt: unknown) => unknown) => fn({ connId: id }))
-    } as unknown as ConnectionService;
+    const service = new SchemaDiffService(passThroughConnectionService(), () => mockClient);
+    const result = await service.compareSchemas(
+      'c-src',
+      'db1',
+      'c-tgt',
+      'db2',
+      'postgresql',
+      'sales',
+      'sales'
+    );
 
-    const service = new SchemaDiffService(mockConnectionService, () => mockClient);
+    // PG never falls back to per-table fetches: added-table DDL is synthesized.
+    expect(mockClient.getTableStructure).not.toHaveBeenCalled();
+    expect(mockClient.listTableStructures).toHaveBeenCalledTimes(2);
+
+    expect(result.sourceSchema).toBe('sales');
+    expect(result.targetSchema).toBe('sales');
+
+    const added = result.tables.find((t) => t.tableName === 'src_only');
+    expect(added?.type).toBe('added');
+    expect(added?.migrationSql[0]).toContain('CREATE TABLE "sales"."src_only"');
+    expect(added?.migrationSql[0]).toContain('"id" bigint NOT NULL');
+
+    const removed = result.tables.find((t) => t.tableName === 'old_t');
+    expect(removed?.migrationSql[0]).toBe('DROP TABLE "sales"."old_t";');
+
+    // Index definitions differ -> modified: DROP the target definition (schema
+    // qualified, PG index names live in the schema), CREATE the source one.
+    const users = result.tables.find((t) => t.tableName === 'users');
+    const idxDiff = users?.indexes.find((i) => i.name === 'idx_email');
+    expect(idxDiff?.type).toBe('modified');
+    expect(users?.migrationSql).toContain('DROP INDEX "sales"."idx_email";');
+    expect(users?.migrationSql).toContain(
+      'CREATE UNIQUE INDEX "idx_email" ON "sales"."users" ("email");'
+    );
+    expect(result.migrationSql).not.toContain(';;');
+  });
+
+  it('defaults postgresql to the public schema when no schema is passed', async () => {
+    const mockClient: DbClient = {
+      listTables: vi.fn().mockImplementation((opt: { connId?: string }, _db, schema) => {
+        expect(schema).toBe('public');
+        return Promise.resolve(
+          opt.connId === 'c-tgt' ? [{ name: 'zombie', type: 'table' as const }] : []
+        );
+      }),
+      listTableStructures: vi.fn().mockResolvedValue(new Map()),
+      getTableStructure: vi.fn()
+    } as any;
+
+    const service = new SchemaDiffService(passThroughConnectionService(), () => mockClient);
     const result = await service.compareSchemas('c-src', 'db1', 'c-tgt', 'db2', 'postgresql');
 
-    expect(mockClient.getTableStructure).not.toHaveBeenCalled();
-
-    const articles = result.tables.find((t) => t.tableName === 'articles');
-    expect(articles?.type).toBe('modified');
-
-    const titleCol = articles?.columns.find((c) => c.name === 'title');
-    expect(titleCol?.type).toBe('modified');
-    expect(result.migrationSql).toContain('ALTER TABLE "articles" ALTER COLUMN "title" TYPE varchar(200);');
-    expect(result.migrationSql).toContain('ALTER TABLE "articles" ALTER COLUMN "title" SET NOT NULL;');
-
-    const addedIdx = articles?.indexes.find((i) => i.name === 'idx_title');
-    expect(addedIdx?.type).toBe('added');
-    expect(result.migrationSql).toContain('CREATE INDEX "idx_title" ON "articles" ("title");');
-
-    const addedFk = articles?.foreignKeys.find((f) => f.name === 'fk_author');
-    expect(addedFk?.type).toBe('added');
-    expect(result.migrationSql).toContain(
-      'ALTER TABLE "articles" ADD CONSTRAINT "fk_author" FOREIGN KEY ("author_id") REFERENCES "authors" ("id");'
-    );
+    expect(result.tables[0]?.migrationSql[0]).toBe('DROP TABLE "public"."zombie";');
   });
 
   it('generates postgresql dialect migration DDL', async () => {
@@ -212,6 +283,76 @@ describe('SchemaDiffService', () => {
     expect(diff.type).toBe('modified');
     expect(diff.migrationSql).toContain('ALTER TABLE "articles" ALTER COLUMN "title" TYPE varchar(200);');
     expect(diff.migrationSql).toContain('ALTER TABLE "articles" ALTER COLUMN "title" SET NOT NULL;');
+  });
+
+  it('emits DROP + CREATE for indexes whose columns or uniqueness differ (mysql)', () => {
+    const src = structure({
+      indexes: [{ name: 'idx_email', columns: ['email'], unique: true }]
+    });
+    const tgt = structure({
+      indexes: [{ name: 'idx_email', columns: ['email', 'tenant_id'], unique: false }]
+    });
+
+    const service = new SchemaDiffService({} as any, () => ({} as any));
+    const diff = service.diffTableStructure('mysql', 'users', src, tgt);
+
+    const idx = diff.indexes.find((i) => i.name === 'idx_email');
+    expect(idx?.type).toBe('modified');
+    expect(idx?.sourceColumns).toEqual(['email']);
+    expect(idx?.targetColumns).toEqual(['email', 'tenant_id']);
+
+    const dropAt = diff.migrationSql.indexOf('DROP INDEX `idx_email` ON `users`;');
+    const createAt = diff.migrationSql.indexOf('CREATE UNIQUE INDEX `idx_email` ON `users` (`email`);');
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(createAt).toBeGreaterThan(dropAt);
+  });
+
+  it('emits DROP + CREATE for modified indexes in the postgresql dialect', () => {
+    const src = structure({
+      indexes: [{ name: 'idx_email', columns: ['email'], unique: true }]
+    });
+    const tgt = structure({
+      indexes: [{ name: 'idx_email', columns: ['email', 'tenant_id'], unique: false }]
+    });
+
+    const service = new SchemaDiffService({} as any, () => ({} as any));
+    const diff = service.diffTableStructure('postgresql', 'users', src, tgt);
+
+    expect(diff.migrationSql).toContain('DROP INDEX "idx_email";');
+    expect(diff.migrationSql).toContain('CREATE UNIQUE INDEX "idx_email" ON "users" ("email");');
+  });
+
+  it('treats column order as significant and identical definitions as unchanged', () => {
+    const service = new SchemaDiffService({} as any, () => ({} as any));
+
+    const reordered = service.diffTableStructure(
+      'mysql',
+      't',
+      structure({ indexes: [{ name: 'idx', columns: ['a', 'b'], unique: false }] }),
+      structure({ indexes: [{ name: 'idx', columns: ['b', 'a'], unique: false }] })
+    );
+    expect(reordered.indexes.find((i) => i.name === 'idx')?.type).toBe('modified');
+
+    const identical = service.diffTableStructure(
+      'mysql',
+      't',
+      structure({ indexes: [{ name: 'idx', columns: ['a', 'b'], unique: false }] }),
+      structure({ indexes: [{ name: 'idx', columns: ['a', 'b'], unique: false }] })
+    );
+    expect(identical.indexes).toHaveLength(0);
+    expect(identical.type).toBe('unchanged');
+  });
+
+  it('never emits a modified diff for primary indexes', () => {
+    const service = new SchemaDiffService({} as any, () => ({} as any));
+    const diff = service.diffTableStructure(
+      'postgresql',
+      't',
+      structure({ indexes: [{ name: 't_pkey', columns: ['id'], unique: true, primary: true }] }),
+      structure({ indexes: [{ name: 't_pkey', columns: ['id', 'b'], unique: true, primary: true }] })
+    );
+    expect(diff.indexes).toHaveLength(0);
+    expect(diff.migrationSql).toHaveLength(0);
   });
 
   it('fills foreignKeys diffs (added/removed) into the table diff', () => {

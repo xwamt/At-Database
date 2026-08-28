@@ -1,5 +1,5 @@
 import type { SupportedDriver } from './DbClient';
-import { placeholder, quoteIdentifier } from './sqlIdentifiers';
+import { placeholder, quoteIdentifier, quoteQualifiedName } from './sqlIdentifiers';
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -10,6 +10,7 @@ export interface BuildUpdateCellStatementInput {
   value: unknown;
   pk: Record<string, unknown>;
   allowedColumns: string[];
+  schema?: string;
 }
 
 export interface UpdateCellStatement {
@@ -38,7 +39,7 @@ export function buildUpdateCellStatement(
     return `${quoteIdentifier(input.driver, normalizedPk)} = ${placeholder(input.driver, index + 2)}`;
   });
 
-  const sql = `UPDATE ${quoteIdentifier(input.driver, tableName)} SET ${quoteIdentifier(input.driver, updateColumn)} = ${placeholder(input.driver, 1)} WHERE ${whereParts.join(' AND ')}`;
+  const sql = `UPDATE ${quoteQualifiedName(input.driver, tableName, input.schema)} SET ${quoteIdentifier(input.driver, updateColumn)} = ${placeholder(input.driver, 1)} WHERE ${whereParts.join(' AND ')}`;
   const params = [input.value, ...pkEntries.map(([, pkValue]) => pkValue)];
   return { sql, params };
 }

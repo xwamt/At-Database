@@ -156,7 +156,13 @@ describe('MysqlClient', () => {
 
   it('lists tables when information_schema returns uppercase column names', async () => {
     const connection = {
-      query: vi.fn().mockResolvedValueOnce([[{ TABLE_NAME: 'users' }, { TABLE_NAME: 'orders' }]]),
+      query: vi.fn().mockResolvedValueOnce([
+        [
+          { TABLE_NAME: 'users', TABLE_TYPE: 'BASE TABLE' },
+          { TABLE_NAME: 'orders', TABLE_TYPE: 'BASE TABLE' },
+          { TABLE_NAME: 'v_orders', TABLE_TYPE: 'VIEW' }
+        ]
+      ]),
       execute: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
@@ -165,7 +171,15 @@ describe('MysqlClient', () => {
     const client = new MysqlClient();
     const tables = await client.listTables({ config: createConfig() }, 'app');
 
-    expect(tables).toEqual(['users', 'orders']);
+    expect(tables).toEqual([
+      { name: 'users', type: 'table' },
+      { name: 'orders', type: 'table' },
+      { name: 'v_orders', type: 'view' }
+    ]);
+    expect(connection.query).toHaveBeenCalledWith(
+      expect.stringContaining("IN ('BASE TABLE', 'VIEW')"),
+      ['app']
+    );
   });
 
   it('lists databases and table metadata', async () => {
@@ -173,7 +187,7 @@ describe('MysqlClient', () => {
       query: vi
         .fn()
         .mockResolvedValueOnce([[{ Database: 'app' }, { Database: 'mysql' }]])
-        .mockResolvedValueOnce([[{ table_name: 'users' }]])
+        .mockResolvedValueOnce([[{ table_name: 'users', table_type: 'BASE TABLE' }]])
         .mockResolvedValueOnce([[{ column_name: 'id', data_type: 'bigint' }]]),
       execute: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
@@ -187,7 +201,7 @@ describe('MysqlClient', () => {
     const columns = await client.listColumns(options, 'app', 'users');
 
     expect(databases).toEqual(['app', 'mysql']);
-    expect(tables).toEqual(['users']);
+    expect(tables).toEqual([{ name: 'users', type: 'table' }]);
     expect(columns).toEqual([{ name: 'id', dataType: 'bigint' }]);
     expect(connection.query).toHaveBeenNthCalledWith(2, expect.stringContaining('information_schema.tables'), ['app']);
     expect(connection.query).toHaveBeenNthCalledWith(
@@ -290,6 +304,64 @@ describe('MysqlClient', () => {
 
     expect(connection.query).toHaveBeenCalledTimes(5);
     expect(maxPending).toBe(5);
+  });
+
+  it('bulk-loads table structures with three grouped queries and uppercase-key tolerance', async () => {
+    const connection = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([
+          [
+            { TABLE_NAME: 'orders', COLUMN_NAME: 'id', DATA_TYPE: 'bigint', IS_NULLABLE: 'NO', COLUMN_DEFAULT: null },
+            { TABLE_NAME: 'users', COLUMN_NAME: 'id', DATA_TYPE: 'int', IS_NULLABLE: 'NO', COLUMN_DEFAULT: null },
+            { TABLE_NAME: 'users', COLUMN_NAME: 'email', DATA_TYPE: 'varchar', IS_NULLABLE: 'YES', COLUMN_DEFAULT: "''" }
+          ]
+        ])
+        .mockResolvedValueOnce([
+          [
+            { TABLE_NAME: 'users', INDEX_NAME: 'PRIMARY', NON_UNIQUE: 0, COLUMN_NAME: 'id' },
+            { TABLE_NAME: 'users', INDEX_NAME: 'idx_email', NON_UNIQUE: 1, COLUMN_NAME: 'email' }
+          ]
+        ])
+        .mockResolvedValueOnce([
+          [
+            {
+              TABLE_NAME: 'orders',
+              CONSTRAINT_NAME: 'orders_user_fk',
+              COLUMN_NAME: 'user_id',
+              REFERENCED_TABLE_NAME: 'users',
+              REFERENCED_COLUMN_NAME: 'id'
+            }
+          ]
+        ]),
+      execute: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined)
+    };
+    createConnectionMock.mockResolvedValue(connection);
+
+    const client = new MysqlClient();
+    const structures = await client.listTableStructures({ config: createConfig() }, 'app');
+
+    expect(connection.query).toHaveBeenCalledTimes(3);
+    for (const call of connection.query.mock.calls) {
+      expect(String(call[0])).not.toContain('LIMIT');
+      expect(call[1]).toEqual(['app']);
+    }
+
+    expect(Array.from(structures.keys()).sort()).toEqual(['orders', 'users']);
+    const users = structures.get('users')!;
+    expect(users.columns.map((c) => c.name)).toEqual(['id', 'email']);
+    expect(users.indexes).toEqual([
+      { name: 'PRIMARY', columns: ['id'], unique: true, primary: true },
+      { name: 'idx_email', columns: ['email'], unique: false, primary: false }
+    ]);
+    expect(users.primaryKeyColumns).toEqual(['id']);
+
+    const orders = structures.get('orders')!;
+    expect(orders.indexes).toEqual([]);
+    expect(orders.foreignKeys).toEqual([
+      { name: 'orders_user_fk', columns: ['user_id'], referencedTable: 'users', referencedColumns: ['id'] }
+    ]);
   });
 
   it('detects views via information_schema', async () => {

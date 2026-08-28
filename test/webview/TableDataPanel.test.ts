@@ -35,6 +35,22 @@ describe('buildProjectedSelect', () => {
       'SELECT `id`, LENGTH(`payload`) AS `payload`, LENGTH(`thumb`) AS `thumb` FROM `files`'
     );
   });
+
+  it('schema-qualifies postgresql projections', () => {
+    const sql = buildProjectedSelect(
+      'postgresql',
+      'files',
+      [
+        { name: 'id', dataType: 'integer' },
+        { name: 'payload', dataType: 'bytea' }
+      ],
+      'sales'
+    );
+
+    expect(sql).toBe(
+      'SELECT "id", octet_length("payload") AS "payload" FROM "sales"."files"'
+    );
+  });
 });
 
 describe('buildCountCacheKey', () => {

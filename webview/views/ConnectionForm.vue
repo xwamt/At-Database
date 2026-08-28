@@ -52,7 +52,11 @@ const databaseLabel = computed(() =>
 );
 
 const unsubscribeTestResult = props.bridge.on('testResult', (message) => {
-  const payload = (message ?? {}) as { ok?: boolean; message?: string };
+  const payload = (message ?? {}) as { ok?: boolean; message?: string; requestId?: number };
+  // A late reply from a cancelled or superseded test must not clobber state.
+  if (typeof payload.requestId === 'number' && payload.requestId !== store.state.testRequestId) {
+    return;
+  }
   store.state.testing = false;
   store.state.testResult = {
     ok: Boolean(payload.ok),
@@ -93,15 +97,35 @@ watch(
 );
 
 function submit(): void {
+  if (!store.validate()) {
+    return;
+  }
   store.state.saving = true;
   props.vscode.postMessage({ type: 'submit', payload: store.payload() });
 }
 
 function testConnection(): void {
+  if (!store.validate()) {
+    return;
+  }
   store.state.testing = true;
   store.state.testResult = null;
+  store.state.testRequestId += 1;
   // Test runs are fire-and-forget and return through testResult events.
-  props.vscode.postMessage({ type: 'testConnection', payload: store.payload() });
+  props.vscode.postMessage({
+    type: 'testConnection',
+    payload: store.payload(),
+    requestId: store.state.testRequestId
+  });
+}
+
+function cancelTest(): void {
+  props.vscode.postMessage({ type: 'cancelTest', requestId: store.state.testRequestId });
+  store.state.testing = false;
+}
+
+function fieldError(field: string): string | undefined {
+  return store.errorKeyFor(field);
 }
 
 onBeforeUnmount(() => {
@@ -130,24 +154,53 @@ onBeforeUnmount(() => {
         <div class="field-grid">
           <label class="field">
             <span>{{ t('connectionForm.label') }}</span>
-            <input v-model="store.state.label" class="dbx-input" type="text" required />
+            <input
+              v-model="store.state.label"
+              class="dbx-input"
+              :class="{ invalid: fieldError('label') }"
+              type="text"
+              required
+              @input="store.clearFieldError('label')"
+            />
+            <span v-if="fieldError('label')" class="field-error">{{ t(fieldError('label')!) }}</span>
           </label>
           <label class="field">
             <span>{{ t('connectionForm.host') }}</span>
             <input
               v-model="store.state.host"
               class="dbx-input"
+              :class="{ invalid: fieldError('host') }"
               type="text"
               placeholder="127.0.0.1"
+              @input="store.clearFieldError('host')"
             />
+            <span v-if="fieldError('host')" class="field-error">{{ t(fieldError('host')!) }}</span>
           </label>
           <label class="field">
             <span>{{ t('connectionForm.port') }}</span>
-            <input v-model.number="store.state.port" class="dbx-input" type="number" min="1" max="65535" required />
+            <input
+              v-model.number="store.state.port"
+              class="dbx-input"
+              :class="{ invalid: fieldError('port') }"
+              type="number"
+              min="1"
+              max="65535"
+              required
+              @input="store.clearFieldError('port')"
+            />
+            <span v-if="fieldError('port')" class="field-error">{{ t(fieldError('port')!) }}</span>
           </label>
           <label v-if="!isRedis" class="field">
             <span>{{ databaseLabel }}</span>
-            <input v-model="store.state.database" class="dbx-input" type="text" required />
+            <input
+              v-model="store.state.database"
+              class="dbx-input"
+              :class="{ invalid: fieldError('database') }"
+              type="text"
+              required
+              @input="store.clearFieldError('database')"
+            />
+            <span v-if="fieldError('database')" class="field-error">{{ t(fieldError('database')!) }}</span>
           </label>
         </div>
       </div>
@@ -157,7 +210,15 @@ onBeforeUnmount(() => {
         <div class="field-grid">
           <label v-if="!isRedis" class="field">
             <span>{{ t('connectionForm.username') }}</span>
-            <input v-model="store.state.username" class="dbx-input" type="text" required />
+            <input
+              v-model="store.state.username"
+              class="dbx-input"
+              :class="{ invalid: fieldError('username') }"
+              type="text"
+              required
+              @input="store.clearFieldError('username')"
+            />
+            <span v-if="fieldError('username')" class="field-error">{{ t(fieldError('username')!) }}</span>
           </label>
           <label class="field">
             <span>{{ t('connectionForm.password') }}</span>
@@ -190,10 +251,13 @@ onBeforeUnmount(() => {
               <input
                 v-model="store.state.ssh.host"
                 class="dbx-input"
+                :class="{ invalid: fieldError('sshHost') }"
                 type="text"
                 placeholder="127.0.0.1"
                 required
+                @input="store.clearFieldError('sshHost')"
               />
+              <span v-if="fieldError('sshHost')" class="field-error">{{ t(fieldError('sshHost')!) }}</span>
             </label>
             <label class="field">
               <span>{{ t('connectionForm.sshPort') }}</span>
@@ -208,7 +272,15 @@ onBeforeUnmount(() => {
             </label>
             <label class="field">
               <span>{{ t('connectionForm.sshUsername') }}</span>
-              <input v-model="store.state.ssh.username" class="dbx-input" type="text" required />
+              <input
+                v-model="store.state.ssh.username"
+                class="dbx-input"
+                :class="{ invalid: fieldError('sshUsername') }"
+                type="text"
+                required
+                @input="store.clearFieldError('sshUsername')"
+              />
+              <span v-if="fieldError('sshUsername')" class="field-error">{{ t(fieldError('sshUsername')!) }}</span>
             </label>
             <label class="field">
               <span>{{ t('connectionForm.sshAuth') }}</span>
@@ -219,7 +291,17 @@ onBeforeUnmount(() => {
             </label>
             <label v-if="store.state.ssh.auth === 'privateKey'" class="field field-span-2">
               <span>{{ t('connectionForm.sshPrivateKeyPath') }}</span>
-              <input v-model="store.state.ssh.privateKeyPath" class="dbx-input" type="text" required />
+              <input
+                v-model="store.state.ssh.privateKeyPath"
+                class="dbx-input"
+                :class="{ invalid: fieldError('sshPrivateKeyPath') }"
+                type="text"
+                required
+                @input="store.clearFieldError('sshPrivateKeyPath')"
+              />
+              <span v-if="fieldError('sshPrivateKeyPath')" class="field-error">{{
+                t(fieldError('sshPrivateKeyPath')!)
+              }}</span>
             </label>
             <label v-if="store.state.ssh.auth === 'password'" class="field">
               <span>{{ t('connectionForm.sshPassword') }}</span>
@@ -241,8 +323,12 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="actions">
-        <button type="button" class="dbx-button secondary" :disabled="store.state.testing" @click="testConnection">
-          {{ store.state.testing ? t('connectionForm.testing') : t('connectionForm.testConnection') }}
+        <button
+          type="button"
+          class="dbx-button secondary"
+          @click="store.state.testing ? cancelTest() : testConnection()"
+        >
+          {{ store.state.testing ? t('connectionForm.cancelTest') : t('connectionForm.testConnection') }}
         </button>
         <button type="button" class="dbx-button primary" :disabled="store.state.saving" @click="submit">
           {{ store.state.saving ? t('connectionForm.saving') : t('connectionForm.save') }}
@@ -340,6 +426,15 @@ onBeforeUnmount(() => {
   background: var(--atdb-input-bg);
   color: var(--atdb-input-fg);
   padding: 8px;
+}
+
+.dbx-input.invalid {
+  border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-testing-iconFailed, #f14c4c));
+}
+
+.field-error {
+  color: var(--vscode-inputValidation-errorBorder, var(--vscode-testing-iconFailed, #f14c4c));
+  font-size: 11px;
 }
 
 .toggle {

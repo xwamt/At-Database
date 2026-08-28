@@ -3,7 +3,15 @@
   "displayName": "%atDatabase.displayNameMcp%",
   "description": "%atDatabase.description%",
   "version": "0.1.1",
-  "publisher": "local",
+  "publisher": "xwamt",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xwamt/At-Database.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xwamt/At-Database/issues"
+  },
+  "homepage": "https://github.com/xwamt/At-Database#readme",
   "icon": "media/at-database-icon.png",
   "l10n": "./l10n",
   "engines": {
@@ -35,6 +43,12 @@
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "dbManager.connections",
+        "contents": "%atDatabase.viewsWelcome.empty%"
+      }
+    ],
     "commands": [
       {
         "command": "dbManager.addConnection",
@@ -115,6 +129,48 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "dbManager.editConnection",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.deleteConnection",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.openTable",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.showTableStructure",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.openRedis",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.showSlowQueries",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.compareSchema",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.exportCsv",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.exportSqlDump",
+          "when": "false"
+        },
+        {
+          "command": "dbManager.importCsv",
+          "when": "false"
+        }
+      ],
       "view/title": [
         {
           "command": "dbManager.addConnection",
@@ -150,12 +206,12 @@
         },
         {
           "command": "dbManager.openTable",
-          "when": "view == dbManager.connections && viewItem == table",
+          "when": "view == dbManager.connections && (viewItem == table || viewItem == view)",
           "group": "open@1"
         },
         {
           "command": "dbManager.showTableStructure",
-          "when": "view == dbManager.connections && viewItem == table",
+          "when": "view == dbManager.connections && (viewItem == table || viewItem == view)",
           "group": "open@2"
         },
         {
@@ -170,7 +226,7 @@
         },
         {
           "command": "dbManager.exportCsv",
-          "when": "view == dbManager.connections && viewItem == table",
+          "when": "view == dbManager.connections && (viewItem == table || viewItem == view)",
           "group": "export@1"
         },
         {
@@ -184,6 +240,35 @@
           "group": "import@1"
         }
       ]
+    },
+    "configuration": {
+      "title": "AT Database",
+      "properties": {
+        "atDatabase.queryTimeoutMs": {
+          "type": "number",
+          "default": 30000,
+          "minimum": 1000,
+          "maximum": 600000,
+          "description": "%atDatabase.config.queryTimeoutMs%"
+        },
+        "atDatabase.maxRows": {
+          "type": "number",
+          "default": 1000,
+          "minimum": 1,
+          "maximum": 100000,
+          "description": "%atDatabase.config.maxRows%"
+        },
+        "atDatabase.mcp.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "%atDatabase.config.mcpAutoStart%"
+        },
+        "atDatabase.mcp.allowWrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "%atDatabase.config.mcpAllowWrite%"
+        }
+      }
     }
   }
 }

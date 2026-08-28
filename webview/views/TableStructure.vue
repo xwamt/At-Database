@@ -33,9 +33,14 @@ const props = defineProps<{
   panelId: string;
   database: string;
   table: string;
+  schema?: string;
   driver?: string;
   connectionLabel?: string;
 }>();
+
+const displayTableName = computed(() =>
+  props.schema && props.schema !== 'public' ? `${props.schema}.${props.table}` : props.table
+);
 
 const activeTab = ref<TabKey>('columns');
 const loading = ref(true);
@@ -168,7 +173,7 @@ onBeforeUnmount(() => {
     <header class="structure-header">
       <div class="header-left">
         <span class="dbx-badge-table">{{ t('tableStructure.badge') }}</span>
-        <span class="dbx-chip table-name" :title="table">{{ table }}</span>
+        <span class="dbx-chip table-name" :title="displayTableName">{{ displayTableName }}</span>
         <span class="dbx-chip dbx-chip-muted" :title="database">
           {{ database }}<template v-if="connectionLabel"> @ {{ connectionLabel }}</template>
         </span>

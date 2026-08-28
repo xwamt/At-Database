@@ -25,6 +25,8 @@ export interface SchemaDiffResult {
   sourceDatabase: string;
   targetDatabase: string;
   driver: 'postgresql' | 'mysql';
+  sourceSchema?: string;
+  targetSchema?: string;
   tables: TableDiff[];
   migrationSql: string;
 }

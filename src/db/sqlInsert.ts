@@ -1,5 +1,5 @@
 import type { SupportedDriver } from './DbClient';
-import { placeholder, quoteIdentifier } from './sqlIdentifiers';
+import { placeholder, quoteIdentifier, quoteQualifiedName } from './sqlIdentifiers';
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -8,6 +8,7 @@ export interface BuildInsertRowStatementInput {
   table: string;
   values: Record<string, unknown>;
   allowedColumns: string[];
+  schema?: string;
 }
 
 export interface InsertRowStatement {
@@ -36,7 +37,7 @@ export function buildInsertRowStatement(input: BuildInsertRowStatementInput): In
   const params = entries.map(([, value]) => value);
   const placeholders = columns.map((_, index) => placeholder(input.driver, index + 1));
 
-  const sql = `INSERT INTO ${quoteIdentifier(input.driver, tableName)} (${columns.map((col) => quoteIdentifier(input.driver, col)).join(', ')}) VALUES (${placeholders.join(', ')})`;
+  const sql = `INSERT INTO ${quoteQualifiedName(input.driver, tableName, input.schema)} (${columns.map((col) => quoteIdentifier(input.driver, col)).join(', ')}) VALUES (${placeholders.join(', ')})`;
   return { sql, params };
 }
 

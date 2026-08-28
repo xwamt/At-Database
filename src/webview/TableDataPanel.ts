@@ -6,17 +6,25 @@ import type { DbClient, DbConnectOptions, SupportedDriver } from '../db/DbClient
 import { buildGridCommitStatements, type PendingGridChange } from '../db/buildGridCommitStatements';
 import { enrichQueryResult } from '../db/enrichResult';
 import { parseTotalCount, rebuildSql, type RebuildSqlOptions } from '../db/sqlPagination';
-import { buildSelectAllFromTable, quoteIdentifier } from '../db/sqlIdentifiers';
+import { buildSelectAllFromTable, quoteIdentifier, quoteQualifiedName } from '../db/sqlIdentifiers';
 import { resolveTableSchema } from '../db/driverTableContext';
 import { isBinaryDataType, resolveTableEditability } from '../db/tableMeta';
 import { withTimeout } from '../db/withTimeout';
 import { renderWebviewHtml } from './html';
 import { webviewStyles } from './assets';
+import {
+  escapeAttr,
+  handleExportResults,
+  parseGridChanges,
+  parsePaginationOptions,
+  parseRequestId
+} from './panelMessages';
 import { registerPanel } from './panelTracker';
 import { registerQueryPanel, unregisterQueryPanel } from './panelRegistry';
 import { themeBodyClass } from './theme';
 import { getAllWebviewStrings, t } from '../i18n/t';
 import { analyzeSqlSafety } from '../safety/destructiveSql';
+import type { SqlDialect } from '../db/splitSqlStatements';
 
 interface TableDataMessage {
   type?: string;
@@ -31,6 +39,9 @@ interface TableDataMessage {
   sql?: unknown;
   requestId?: unknown;
   approved?: unknown;
+  format?: unknown;
+  columns?: unknown;
+  rows?: unknown;
 }
 
 interface TableMetaPayload {
@@ -51,10 +62,11 @@ const activeDataPanels = new Map<string, { panel: vscode.WebviewPanel; panelId: 
 export function buildProjectedSelect(
   driver: SupportedDriver,
   table: string,
-  columns: Array<{ name: string; dataType: string }>
+  columns: Array<{ name: string; dataType: string }>,
+  schema?: string
 ): string {
   if (columns.length === 0 || !columns.some((column) => isBinaryDataType(column.dataType))) {
-    return buildSelectAllFromTable(driver, table);
+    return buildSelectAllFromTable(driver, table, schema);
   }
   const lengthFn = driver === 'mysql' ? 'LENGTH' : 'octet_length';
   const projection = columns
@@ -63,7 +75,7 @@ export function buildProjectedSelect(
       return isBinaryDataType(column.dataType) ? `${lengthFn}(${quoted}) AS ${quoted}` : quoted;
     })
     .join(', ');
-  return `SELECT ${projection} FROM ${quoteIdentifier(driver, table)}`;
+  return `SELECT ${projection} FROM ${quoteQualifiedName(driver, table, schema)}`;
 }
 
 /**
@@ -86,9 +98,11 @@ export class TableDataPanel {
     database: string,
     table: string,
     connectionService: ConnectionService,
-    getClient: (driver: SupportedDriver) => DbClient
+    getClient: (driver: SupportedDriver) => DbClient,
+    schema?: string
   ): void {
-    const panelKey = `${connection.id}:${database}:${table}`;
+    const resolvedSchema = resolveTableSchema(connection.driver, database, schema);
+    const panelKey = `${connection.id}:${database}:${resolvedSchema}:${table}`;
     const existing = activeDataPanels.get(panelKey);
     if (existing) {
       existing.panel.reveal(vscode.ViewColumn.Active);
@@ -97,8 +111,7 @@ export class TableDataPanel {
     }
 
     const panelId = randomUUID();
-    let baseSql = buildSelectAllFromTable(connection.driver, table);
-    const schema = resolveTableSchema(connection.driver, database);
+    let baseSql = buildSelectAllFromTable(connection.driver, table, resolvedSchema);
     const pendingConfirms = new Map<string, { sql: string; sourceRequestId?: string }>();
     let columnMeta: Array<{ name: string; dataType: string }> = [];
     let cachedCount: { key: string; total: number | undefined } | undefined;
@@ -151,7 +164,7 @@ export class TableDataPanel {
       },
       {
         panelId,
-        bodyAttributes: `class="${themeClass}" data-table-name="${escapeAttr(table)}" data-database="${escapeAttr(database)}" data-schema="${escapeAttr(schema)}" data-driver="${escapeAttr(connection.driver)}" data-connection-label="${escapeAttr(connection.label)}"`,
+        bodyAttributes: `class="${themeClass}" data-table-name="${escapeAttr(table)}" data-database="${escapeAttr(database)}" data-schema="${escapeAttr(resolvedSchema)}" data-driver="${escapeAttr(connection.driver)}" data-connection-label="${escapeAttr(connection.label)}"`,
         strings: getAllWebviewStrings()
       }
     );
@@ -166,8 +179,8 @@ export class TableDataPanel {
       if (message.type === 'ready' || message.type === 'reload') {
         try {
           const [structure, isView] = await Promise.all([
-            runSql((options) => client.getTableStructure(options, database, table)),
-            runSql((options) => client.isView(options, database, table))
+            runSql((options) => client.getTableStructure(options, database, table, resolvedSchema)),
+            runSql((options) => client.isView(options, database, table, resolvedSchema))
           ]);
           // structure.columns carries name + dataType, so a separate
           // listColumns round-trip is unnecessary.
@@ -175,7 +188,7 @@ export class TableDataPanel {
             name: column.name,
             dataType: column.dataType
           }));
-          baseSql = buildProjectedSelect(connection.driver, table, columnMeta);
+          baseSql = buildProjectedSelect(connection.driver, table, columnMeta, resolvedSchema);
           const editability = resolveTableEditability({ structure, isView });
           tableMeta = {
             editable: editability.editable,
@@ -225,7 +238,7 @@ export class TableDataPanel {
       if (message.type === 'getTableStructure') {
         try {
           const structure = await runSql((options) =>
-            client.getTableStructure(options, database, table)
+            client.getTableStructure(options, database, table, resolvedSchema)
           );
           panel.webview.postMessage({
             type: 'structureResult',
@@ -327,12 +340,17 @@ export class TableDataPanel {
         return;
       }
 
+      if (message.type === 'exportResults') {
+        await handleExportResults(message, table);
+        return;
+      }
+
       if (message.type === 'executeSql') {
         const sql = String(message.sql ?? '').trim();
         if (!sql) return;
         const sourceRequestId = parseRequestId(message.requestId);
 
-        const safety = analyzeSqlSafety(sql);
+        const safety = analyzeSqlSafety(sql, connection.driver as SqlDialect);
         if (safety.dangerous) {
           const requestId = randomUUID();
           pendingConfirms.set(requestId, { sql, sourceRequestId });
@@ -341,7 +359,8 @@ export class TableDataPanel {
             panelId,
             requestId,
             sql,
-            reason: safety.reason
+            reason: safety.reason,
+            findings: safety.findings
           });
           return;
         }
@@ -370,12 +389,15 @@ export class TableDataPanel {
       if (message.type === 'commit') {
         try {
           if (columnMeta.length === 0) {
-            columnMeta = await runSql((options) => client.listColumns(options, database, table));
-            baseSql = buildProjectedSelect(connection.driver, table, columnMeta);
+            columnMeta = await runSql((options) =>
+              client.listColumns(options, database, table, resolvedSchema)
+            );
+            baseSql = buildProjectedSelect(connection.driver, table, columnMeta, resolvedSchema);
           }
           const statements = buildGridCommitStatements({
             driver: connection.driver,
             table,
+            schema: resolvedSchema,
             changes: parseGridChanges(message.changes),
             allowedColumns: columnMeta.map((column) => column.name)
           });
@@ -412,83 +434,3 @@ export class TableDataPanel {
   }
 }
 
-function parseRequestId(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-function escapeAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function parsePaginationOptions(message: TableDataMessage): RebuildSqlOptions {
-  return {
-    offset: Number(message.offset ?? 0),
-    limit: Number(message.limit ?? 50),
-    sort: parseSort(message.sort),
-    filter: parseFilter(message.filter),
-    customWhere: typeof message.customWhere === 'string' ? message.customWhere : undefined,
-    customOrderBy: typeof message.customOrderBy === 'string' ? message.customOrderBy : undefined
-  };
-}
-
-function parseSort(payload: unknown): { column: string; dir: 'asc' | 'desc' } | undefined {
-  if (!payload || typeof payload !== 'object') return undefined;
-  const sortPayload = payload as { column?: unknown; dir?: unknown };
-  if (typeof sortPayload.column !== 'string') return undefined;
-  if (sortPayload.dir !== 'asc' && sortPayload.dir !== 'desc') return undefined;
-  return { column: sortPayload.column, dir: sortPayload.dir };
-}
-
-function parseFilter(payload: unknown): { column: string; value: string } | undefined {
-  if (!payload || typeof payload !== 'object') return undefined;
-  const filterPayload = payload as { column?: unknown; value?: unknown };
-  if (typeof filterPayload.column !== 'string' || typeof filterPayload.value !== 'string') {
-    return undefined;
-  }
-  return { column: filterPayload.column, value: filterPayload.value };
-}
-
-function parseGridChanges(payload: unknown): PendingGridChange[] {
-  if (!Array.isArray(payload)) {
-    return [];
-  }
-  const changes: PendingGridChange[] = [];
-  for (const raw of payload) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      continue;
-    }
-    const item = raw as {
-      type?: unknown;
-      rowIndex?: unknown;
-      pk?: unknown;
-      values?: unknown;
-    };
-    if (
-      item.type !== 'update' &&
-      item.type !== 'insert' &&
-      item.type !== 'delete'
-    ) {
-      continue;
-    }
-    const rowIndex = Number(item.rowIndex ?? -1);
-    if (!Number.isInteger(rowIndex) || rowIndex < 0) {
-      continue;
-    }
-    const change: PendingGridChange = {
-      type: item.type,
-      rowIndex
-    };
-    if (item.pk && typeof item.pk === 'object' && !Array.isArray(item.pk)) {
-      change.pk = item.pk as Record<string, unknown>;
-    }
-    if (item.values && typeof item.values === 'object' && !Array.isArray(item.values)) {
-      change.values = item.values as Record<string, unknown>;
-    }
-    changes.push(change);
-  }
-  return changes;
-}
