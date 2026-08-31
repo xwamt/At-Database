@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DbxDataGrid, { type DbxGridResult } from '../components/dbx/DbxDataGrid.vue';
-import RedisKeyTreeNodeItem from '../components/redis/RedisKeyTreeNodeItem.vue';
 import {
   diffHashFields,
   useRedisBrowserStore,
@@ -1010,8 +1009,6 @@ onMounted(() => {
     }, 50);
   });
 
-  scanKeys(true);
-
   if (props.initialKey) {
     selectKey(props.initialKey);
   }
@@ -1108,214 +1105,129 @@ watch(
 
     <!-- Key Browser Mode -->
     <template v-if="store.activeTab === 'browser'">
-      <header class="redis-header dbx-border">
-        <div class="db-switcher">
-          <span class="db-label">DB</span>
-          <select class="db-select" :value="store.currentDb" @change="onDatabaseChange">
-            <template v-if="store.databases.length > 0">
-              <option v-for="db in store.databases" :key="db.index" :value="String(db.index)">
-                {{ db.name }} ({{ db.keysCount }})
-              </option>
-            </template>
-            <option v-else :value="store.currentDb">db{{ store.currentDb }}</option>
-          </select>
+      <section class="detail-panel">
+        <header v-if="store.detail" class="detail-toolbar dbx-border">
+          <span class="detail-type-badge">{{ store.detail.keyType }}</span>
+          <span class="detail-key-title">{{ store.detail.key }}</span>
+          <span class="detail-ttl-label">{{ t('redisBrowser.ttlLabel') }}: {{ ttlDisplay }}</span>
+
+          <form class="ttl-inline" @submit.prevent="applyTtl">
+            <input
+              v-model="editTtlSeconds"
+              type="number"
+              min="0"
+              placeholder="TTL (s)"
+              class="ttl-input"
+            />
+            <button type="submit" class="dbx-button">{{ t('redisBrowser.set') }}</button>
+          </form>
+
+          <button
+            v-if="store.detail.ttl > 0"
+            class="dbx-button"
+            type="button"
+            @click="persistKey"
+          >
+            {{ t('redisBrowser.persist') }}
+          </button>
+
+          <template v-if="store.detail.keyType === 'list'">
+            <button class="dbx-button primary" type="button" @click="openMutateModal('push')">
+              {{ t('redisBrowser.addElements') }}
+            </button>
+            <button class="dbx-button" type="button" @click="openMutateModal('lset')">
+              {{ t('redisBrowser.editListElement') }}
+            </button>
+            <button class="dbx-button destructive" type="button" @click="openMutateModal('lremIndex')">
+              {{ t('redisBrowser.removeListElement') }}
+            </button>
+          </template>
+
+          <template v-else-if="store.detail.keyType === 'set'">
+            <button class="dbx-button primary" type="button" @click="openMutateModal('sadd')">
+              {{ t('redisBrowser.addMembers') }}
+            </button>
+            <button class="dbx-button destructive" type="button" @click="openMutateModal('srem')">
+              {{ t('redisBrowser.removeMembers') }}
+            </button>
+          </template>
+
+          <template v-else-if="store.detail.keyType === 'zset'">
+            <button class="dbx-button primary" type="button" @click="openMutateModal('zadd')">
+              {{ t('redisBrowser.addZsetMember') }}
+            </button>
+            <button class="dbx-button destructive" type="button" @click="openMutateModal('zrem')">
+              {{ t('redisBrowser.removeMembers') }}
+            </button>
+          </template>
+
+          <template v-else-if="store.detail.keyType === 'stream'">
+            <button class="dbx-button primary" type="button" @click="showXaddModal = true">
+              {{ t('redisBrowser.appendStream') }}
+            </button>
+            <button class="dbx-button destructive" type="button" @click="openMutateModal('xdel')">
+              {{ t('redisBrowser.deleteStreamEntries') }}
+            </button>
+          </template>
+
+          <button
+            v-if="canEdit"
+            class="dbx-button primary"
+            type="button"
+            @click="saveValue"
+          >
+            {{ t('redisBrowser.save') }}
+          </button>
+
+          <button class="dbx-button destructive" type="button" @click="deleteCurrentKey">
+            {{ t('redisBrowser.deleteKey') }}
+          </button>
+        </header>
+
+        <p v-if="showTruncatedWarning" class="truncated-warning">
+          {{ t('redisBrowser.valueTruncated') }}
+        </p>
+
+        <DbxDataGrid
+          v-if="usesDataGrid && gridResult"
+          class="redis-value-grid"
+          :result="gridResult"
+          :editable="gridEditable"
+          context="results"
+          @reload="reloadCurrentKey"
+        />
+
+        <textarea
+          v-else-if="store.detail?.keyType === 'string'"
+          v-model="editStringValue"
+          class="value-textarea"
+        ></textarea>
+
+        <div v-else-if="!store.detail" class="detail-empty-placeholder">
+          <div class="empty-icon">🔑</div>
+          <p class="empty-text">{{ t('redisBrowser.selectKey') }}</p>
         </div>
 
-        <form class="pattern-inline" @submit.prevent="onPatternSubmit">
-          <input
-            v-model="patternInput"
-            type="text"
-            class="pattern-input"
-            :placeholder="t('redisBrowser.searchPlaceholder')"
-          />
-          <button type="submit" class="dbx-button">{{ t('redisBrowser.refresh') }}</button>
-        </form>
-
-        <button class="dbx-button primary" type="button" @click="openCreateModal">
-          + {{ t('redisBrowser.newKey') }}
-        </button>
-
-        <div class="view-mode-toggle">
+        <footer
+          v-if="isCollectionDetail && store.detail?.elementCount !== undefined"
+          class="elements-bar dbx-border"
+        >
+          <span>
+            {{ t('redisBrowser.loadedElements', { loaded: loadedElementsCount, total: store.detail.elementCount }) }}
+          </span>
           <button
-            class="view-mode-btn"
-            :class="{ active: store.viewMode === 'tree' }"
+            v-if="hasMoreElements"
+            class="dbx-button"
             type="button"
-            @click="store.viewMode = 'tree'"
+            :disabled="store.loading"
+            @click="loadMoreElements"
           >
-            {{ t('redisBrowser.treeView') }}
+            {{ store.loading ? t('redisBrowser.loading') : t('redisBrowser.loadMoreElements') }}
           </button>
-          <button
-            class="view-mode-btn"
-            :class="{ active: store.viewMode === 'flat' }"
-            type="button"
-            @click="store.viewMode = 'flat'"
-          >
-            {{ t('redisBrowser.flatView') }}
-          </button>
-        </div>
-      </header>
-
-      <section class="redis-split">
-        <aside class="keys-panel dbx-border">
-          <div class="keys-list">
-            <template v-if="store.viewMode === 'tree'">
-              <RedisKeyTreeNodeItem
-                v-for="node in store.keyTree"
-                :key="node.id"
-                :node="node"
-                :selected-key="store.selectedKey"
-                :expanded-folders="store.expandedFolders"
-                @select-key="selectKey"
-                @toggle-folder="store.toggleFolder"
-              />
-            </template>
-            <template v-else>
-              <button
-                v-for="key in store.keys"
-                :key="key"
-                class="key-item"
-                :class="{ selected: store.selectedKey === key }"
-                type="button"
-                @click="selectKey(key)"
-              >
-                {{ key }}
-              </button>
-            </template>
-            <p v-if="store.keys.length === 0 && !store.loading" class="keys-empty">
-              {{ t('redisBrowser.noKeysFound') }}
-            </p>
-          </div>
-          <div v-if="hasMoreKeys" class="keys-footer dbx-border">
-            <button class="dbx-button" type="button" :disabled="store.loading" @click="scanKeys(false)">
-              {{ store.loading ? t('redisBrowser.loading') : t('redisBrowser.loadMore') }}
-            </button>
-          </div>
-        </aside>
-
-        <section class="detail-panel">
-          <header v-if="store.detail" class="detail-toolbar dbx-border">
-            <span class="detail-type-badge">{{ store.detail.keyType }}</span>
-            <span class="detail-key-title">{{ store.detail.key }}</span>
-            <span class="detail-ttl-label">{{ t('redisBrowser.ttlLabel') }}: {{ ttlDisplay }}</span>
-
-            <form class="ttl-inline" @submit.prevent="applyTtl">
-              <input
-                v-model="editTtlSeconds"
-                type="number"
-                min="0"
-                placeholder="TTL (s)"
-                class="ttl-input"
-              />
-              <button type="submit" class="dbx-button">{{ t('redisBrowser.set') }}</button>
-            </form>
-
-            <button
-              v-if="store.detail.ttl > 0"
-              class="dbx-button"
-              type="button"
-              @click="persistKey"
-            >
-              {{ t('redisBrowser.persist') }}
-            </button>
-
-            <template v-if="store.detail.keyType === 'list'">
-              <button class="dbx-button primary" type="button" @click="openMutateModal('push')">
-                {{ t('redisBrowser.addElements') }}
-              </button>
-              <button class="dbx-button" type="button" @click="openMutateModal('lset')">
-                {{ t('redisBrowser.editListElement') }}
-              </button>
-              <button class="dbx-button destructive" type="button" @click="openMutateModal('lremIndex')">
-                {{ t('redisBrowser.removeListElement') }}
-              </button>
-            </template>
-
-            <template v-else-if="store.detail.keyType === 'set'">
-              <button class="dbx-button primary" type="button" @click="openMutateModal('sadd')">
-                {{ t('redisBrowser.addMembers') }}
-              </button>
-              <button class="dbx-button destructive" type="button" @click="openMutateModal('srem')">
-                {{ t('redisBrowser.removeMembers') }}
-              </button>
-            </template>
-
-            <template v-else-if="store.detail.keyType === 'zset'">
-              <button class="dbx-button primary" type="button" @click="openMutateModal('zadd')">
-                {{ t('redisBrowser.addZsetMember') }}
-              </button>
-              <button class="dbx-button destructive" type="button" @click="openMutateModal('zrem')">
-                {{ t('redisBrowser.removeMembers') }}
-              </button>
-            </template>
-
-            <template v-else-if="store.detail.keyType === 'stream'">
-              <button class="dbx-button primary" type="button" @click="showXaddModal = true">
-                {{ t('redisBrowser.appendStream') }}
-              </button>
-              <button class="dbx-button destructive" type="button" @click="openMutateModal('xdel')">
-                {{ t('redisBrowser.deleteStreamEntries') }}
-              </button>
-            </template>
-
-            <button
-              v-if="canEdit"
-              class="dbx-button primary"
-              type="button"
-              @click="saveValue"
-            >
-              {{ t('redisBrowser.save') }}
-            </button>
-
-            <button class="dbx-button destructive" type="button" @click="deleteCurrentKey">
-              {{ t('redisBrowser.deleteKey') }}
-            </button>
-          </header>
-
-          <p v-if="showTruncatedWarning" class="truncated-warning">
-            {{ t('redisBrowser.valueTruncated') }}
-          </p>
-
-          <DbxDataGrid
-            v-if="usesDataGrid && gridResult"
-            class="redis-value-grid"
-            :result="gridResult"
-            :editable="gridEditable"
-            context="results"
-            @reload="reloadCurrentKey"
-          />
-
-          <textarea
-            v-else-if="store.detail?.keyType === 'string'"
-            v-model="editStringValue"
-            class="value-textarea"
-          ></textarea>
-
-          <div v-else-if="!store.detail" class="detail-empty-placeholder">
-            <div class="empty-icon">🔑</div>
-            <p class="empty-text">{{ t('redisBrowser.selectKey') }}</p>
-          </div>
-
-          <footer
-            v-if="isCollectionDetail && store.detail?.elementCount !== undefined"
-            class="elements-bar dbx-border"
-          >
-            <span>
-              {{ t('redisBrowser.loadedElements', { loaded: loadedElementsCount, total: store.detail.elementCount }) }}
-            </span>
-            <button
-              v-if="hasMoreElements"
-              class="dbx-button"
-              type="button"
-              :disabled="store.loading"
-              @click="loadMoreElements"
-            >
-              {{ store.loading ? t('redisBrowser.loading') : t('redisBrowser.loadMoreElements') }}
-            </button>
-            <span v-if="hasMoreElements" class="elements-hint">
-              {{ t('redisBrowser.moreElements') }}
-            </span>
-          </footer>
-        </section>
+          <span v-if="hasMoreElements" class="elements-hint">
+            {{ t('redisBrowser.moreElements') }}
+          </span>
+        </footer>
       </section>
     </template>
 
