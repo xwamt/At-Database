@@ -286,7 +286,7 @@
     "package:mcp": "npm run build:mcp && node scripts/package-variant.mjs mcp"
   },
   "dependencies": {
-    "@at-series/mcp-hub": "^0.3.3",
+    "@at-series/mcp-hub": "^0.3.4",
     "@codemirror/autocomplete": "^6.20.3",
     "@lucide/vue": "^1.21.0",
     "ioredis": "^5.6.1",
