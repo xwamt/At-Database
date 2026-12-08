@@ -42,6 +42,11 @@ export class ConnectionService {
     return this.disconnected.has(connectionId) ? 'disconnected' : 'ready';
   }
 
+  /** Pure-memory list of connection IDs with an active non-disconnected pool. */
+  getConnectedConnectionIds(): string[] {
+    return [...this.pool.keys()].filter((id) => !this.disconnected.has(id));
+  }
+
   async invalidateConnection(connectionId: string): Promise<void> {
     this.schemaCache.invalidateConnection(connectionId);
     await this.disposePoolForConnection(connectionId);

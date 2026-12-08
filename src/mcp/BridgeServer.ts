@@ -9,6 +9,7 @@ import {
   createBridgeToken,
   FsBridgePublisher,
   timingSafeEqualToken,
+  type BridgeTargetSummary,
   type HostApp
 } from '@at-series/mcp-hub';
 import type { ConnectionManager } from '../config/ConnectionManager';
@@ -171,6 +172,26 @@ export function createBridgeRequestHandler(
     }
 
     if ((req.method === 'GET' || req.method === 'POST') && req.path === '/health') {
+      const connectedIds = new Set(
+        typeof dependencies.services.connectionService?.getConnectedConnectionIds === 'function'
+          ? dependencies.services.connectionService.getConnectedConnectionIds()
+          : []
+      );
+      let targets: BridgeTargetSummary[] = [];
+      try {
+        const connections = await dependencies.services.connectionManager.listConnections();
+        targets = connections.map((c) => ({
+          id: c.id,
+          name: c.label || c.id,
+          kind: c.driver,
+          state: connectedIds.has(c.id) ? ('connected' as const) : ('configured' as const),
+          endpoint: `${c.host}:${c.port}`,
+          ...(c.database ? { meta: { database: c.database } } : {})
+        }));
+      } catch {
+        targets = [];
+      }
+
       return {
         status: 200,
         body: {
@@ -183,8 +204,9 @@ export function createBridgeRequestHandler(
           hostApp: dependencies.hostApp,
           pid: process.pid,
           updatedAt: Date.now(),
-          connectedTargets: 0,
-          toolCount: AT_DATABASE_TOOL_CATALOG.length
+          connectedTargets: connectedIds.size,
+          toolCount: AT_DATABASE_TOOL_CATALOG.length,
+          targets
         }
       };
     }
@@ -662,6 +684,11 @@ export class BridgeServer {
       home: this.home
     });
 
+    const initialConnected =
+      typeof this.services.connectionService?.getConnectedConnectionIds === 'function'
+        ? this.services.connectionService.getConnectedConnectionIds().length
+        : 0;
+
     await this.publisher.publish({
       protocolVersion: AT_SERIES_PROTOCOL_VERSION,
       bridgeId: this.bridgeId,
@@ -673,11 +700,16 @@ export class BridgeServer {
       token: this.token,
       pid: process.pid,
       updatedAt: Date.now(),
-      tools: AT_DATABASE_TOOL_CATALOG
+      tools: AT_DATABASE_TOOL_CATALOG,
+      capabilities: { connectedTargets: initialConnected }
     });
 
     this.heartbeatTimer = setInterval(() => {
-      this.publisher?.heartbeat().catch(() => {});
+      const connectedTargets =
+        typeof this.services.connectionService?.getConnectedConnectionIds === 'function'
+          ? this.services.connectionService.getConnectedConnectionIds().length
+          : 0;
+      this.publisher?.heartbeat({ capabilities: { connectedTargets } }).catch(() => {});
     }, BRIDGE_HEARTBEAT_INTERVAL_MS);
   }
 

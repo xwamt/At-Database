@@ -144,6 +144,33 @@ describe('BridgeRequestHandler basics', () => {
     expect(healthRes.status).toBe(200);
     expect((healthRes.body as any).ok).toBe(true);
     expect((healthRes.body as any).pluginId).toBe('at.database');
+    expect((healthRes.body as any).connectedTargets).toBe(0);
+    expect((healthRes.body as any).targets).toEqual([
+      {
+        id: 'conn-pg',
+        name: 'Postgres Prod',
+        kind: 'postgresql',
+        state: 'configured',
+        endpoint: '10.0.0.1:5432',
+        meta: { database: 'app' }
+      },
+      {
+        id: 'conn-mysql',
+        name: 'MySQL Staging',
+        kind: 'mysql',
+        state: 'configured',
+        endpoint: '10.0.0.2:3306',
+        meta: { database: 'app' }
+      },
+      {
+        id: 'conn-redis',
+        name: 'Redis Cache',
+        kind: 'redis',
+        state: 'configured',
+        endpoint: '10.0.0.3:6379',
+        meta: { database: '0' }
+      }
+    ]);
 
     const toolsRes = await handler({
       method: 'GET',
@@ -152,6 +179,23 @@ describe('BridgeRequestHandler basics', () => {
     });
     expect(toolsRes.status).toBe(200);
     expect((toolsRes.body as any).tools.length).toBe(19);
+  });
+
+  it('marks pooled connections as connected in /health.targets', async () => {
+    const { handler, services } = makeHandler();
+    (services.connectionService as any).getConnectedConnectionIds = vi.fn(() => ['conn-mysql']);
+
+    const healthRes = await handler({
+      method: 'GET',
+      path: '/health',
+      headers: { [AT_SERIES_TOKEN_HEADER]: 'test-token-12345' }
+    });
+    expect(healthRes.status).toBe(200);
+    expect((healthRes.body as any).connectedTargets).toBe(1);
+    const mysqlTarget = (healthRes.body as any).targets.find((t: any) => t.id === 'conn-mysql');
+    expect(mysqlTarget?.state).toBe('connected');
+    const pgTarget = (healthRes.body as any).targets.find((t: any) => t.id === 'conn-pg');
+    expect(pgTarget?.state).toBe('configured');
   });
 
   it('returns UNKNOWN_TOOL with a hint for unrecognized tool names', async () => {

@@ -2,7 +2,7 @@
   "name": "at-database-mcp",
   "displayName": "%atDatabase.displayNameMcp%",
   "description": "%atDatabase.description%",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "xwamt",
   "repository": {
     "type": "git",

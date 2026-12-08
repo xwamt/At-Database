@@ -5,6 +5,17 @@ All notable changes to the AT Database extension are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-08
+
+### Added
+
+- Support `@at-series/mcp-hub` `^0.4.0` cross-plugin target discovery (`at_list_targets`): `BridgeServer` now includes lightweight local `targets` summaries in `GET /health` for authorized MySQL, PostgreSQL, and Redis connections (zero remote network I/O, never persisted to disk, strictly filtered by `allowBackgroundAccess` / `backgroundConnectionAllowed`).
+- Added `ConnectionService.getConnectedConnectionIds()` so live active/connected connection counts and `targets` states stay accurate across `GET /health`, bridge registry publish, and heartbeats.
+
+### Changed
+
+- Upgraded `@at-series/mcp-hub` from `0.1.x`/`^0.3.4` to `^0.4.0`, bundling IDE disconnect lifecycle hardening (0.3.4), target-aware tool routing, dead-PID registry GC, selective `fs.watch` refresh, multi-token `at_search_tools`, recursive `0700` `.at-series` directory tightening, and audit sanitization hardening into `dist/hub.js`.
+
 ## [0.1.2] - 2026-08-31
 
 ### Added
